@@ -1,7 +1,10 @@
 use super::overlay::{send_overlay_packets, OverlaySlot};
 use super::playback::{LcdRediscoveryRequired, LcdTransferInterrupted, PlaybackState};
 use super::ring::{RingDelivery, RingKey};
-use crate::crypto::{PacketBuilder, CMD_GET_H2_PARAMS, CMD_PUSH_RGB_DATA, CMD_SYNC_PUMP_FAN};
+use crate::crypto::{
+    PacketBuilder, CMD_FRAME_RATE, CMD_GET_H2_PARAMS, CMD_PUSH_PNG, CMD_PUSH_RGB_DATA,
+    CMD_SYNC_PUMP_FAN,
+};
 use anyhow::{bail, Context, Result};
 use lianli_shared::screen::ScreenInfo;
 use lianli_transport::usb::{RusbBulk, EP_IN, EP_OUT};
@@ -692,10 +695,12 @@ fn logged_response(
     }
 }
 
-/// The H2 control channel shares this pipe, and its late replies carry no buffer level.
+/// Late replies to H2 control commands, which share this pipe, and to HS2
+/// overlay packets carry no buffer level.
 fn buffer_level(response: &[u8]) -> Option<u8> {
     match response.first()? {
-        &CMD_GET_H2_PARAMS | &CMD_SYNC_PUMP_FAN | &CMD_PUSH_RGB_DATA => None,
+        &CMD_GET_H2_PARAMS | &CMD_SYNC_PUMP_FAN | &CMD_PUSH_RGB_DATA | &CMD_PUSH_PNG
+        | &CMD_FRAME_RATE => None,
         _ => response.get(8).copied(),
     }
 }
@@ -722,6 +727,7 @@ pub(crate) struct WinUsbLcdCore {
     last_telemetry_query: Option<Instant>,
     telemetry_retry_at: Option<Instant>,
     last_control_send: Option<Instant>,
+    overlay_failing: bool,
 }
 
 /// Read the serial the kernel cached at enumeration, matching on bus/device
@@ -812,6 +818,7 @@ impl WinUsbLcdCore {
             last_telemetry_query: None,
             telemetry_retry_at: None,
             last_control_send: None,
+            overlay_failing: false,
         })
     }
 
@@ -843,6 +850,7 @@ impl WinUsbLcdCore {
             last_telemetry_query: None,
             telemetry_retry_at: None,
             last_control_send: None,
+            overlay_failing: false,
         }
     }
 
@@ -1376,6 +1384,7 @@ impl WinUsbLcdCore {
                 Some(level) => {
                     last = Some(level);
                     if self.transport.is_streaming() {
+                        self.flush_overlay();
                         self.query_stream_telemetry(level);
                     }
                     std::thread::sleep(WAIT_BUFFER_POLL)
@@ -1445,12 +1454,17 @@ impl WinUsbLcdCore {
     }
 
     /// Overlays skip the buffer-level gate of deferred control commands (see
-    /// `OVERLAY_MIN_GAP`). Only the stream thread calls this, between chunks.
+    /// `OVERLAY_MIN_GAP`). Only the stream thread calls this, between chunks
+    /// and between QueryBlock polls while the buffer drains.
     fn flush_overlay(&mut self) {
         let Some(packets) = self.transport.take_due_overlay(Instant::now()) else {
             return;
         };
-        send_overlay_packets(&packets, |packet| self.send_overlay_packet(packet));
+        let mut failing = self.overlay_failing;
+        send_overlay_packets(&packets, &mut failing, |packet| {
+            self.send_overlay_packet(packet)
+        });
+        self.overlay_failing = failing;
     }
 
     /// One guard across write, reply read and flush, as in `send_deferred`.
@@ -1705,6 +1719,7 @@ impl WinUsbLcdCore {
         self.telemetry_retry_at = None;
         // An overlay queued between streams belongs to the previous one.
         self.transport.clear_overlay();
+        self.overlay_failing = false;
         let _bulk = self.transport.lock();
         self.transport.set_streaming(true);
     }
@@ -2304,6 +2319,19 @@ mod h264_negotiation_tests {
         chunk_ack[0] = crate::crypto::CMD_START_PLAY;
         chunk_ack[8] = 1;
         assert_eq!(super::buffer_level(&chunk_ack), Some(1));
+    }
+
+    #[test]
+    fn late_overlay_acks_give_no_buffer_credit() {
+        // PushPng ack captured from L-Connect at buffer level 3-4.
+        let push_png_ack = [0x66, 0xc8, 0xbf, 0xb6, 0x3b, 0x08, 0x00, 0x00, 0x01];
+        assert_eq!(super::buffer_level(&push_png_ack), None);
+        let mut frame_rate_ack = [0u8; 9];
+        frame_rate_ack[..6].copy_from_slice(&[0x0f, 0xc8, 0x61, 0xb9, 0x3b, 0x08]);
+        frame_rate_ack[8] = 1;
+        assert_eq!(super::buffer_level(&frame_rate_ack), None);
+        let query_block_reply = [0x7a, 0xc8, 0x78, 0xb8, 0x3b, 0x08, 0x00, 0x00, 0x04];
+        assert_eq!(super::buffer_level(&query_block_reply), Some(4));
     }
     use super::*;
 
