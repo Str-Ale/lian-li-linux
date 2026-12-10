@@ -8,7 +8,7 @@ use crate::crypto::{
 use anyhow::{bail, Context, Result};
 use lianli_shared::screen::ScreenInfo;
 use lianli_transport::usb::{IncompleteWrite, RusbBulk, EP_IN, EP_OUT};
-use lianli_transport::UsbContext;
+use lianli_transport::{TransportError, UsbContext};
 use parking_lot::{Mutex, MutexGuard};
 use rusb::Device;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -111,6 +111,71 @@ fn queue_control(queue: &mut Vec<PendingCmd>, mut command: PendingCmd) {
     queue.push(command);
 }
 
+/// The `RusbBulk` operations the link and the stream use, so tests can put a
+/// scripted panel in place of the device.
+pub trait LcdBulk: Sized {
+    fn open_device(device: Device<UsbContext>) -> Result<Self, TransportError>;
+    fn detach_and_configure_with_cancel(
+        &mut self,
+        name: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(), TransportError>;
+    fn release(&self);
+    fn clear_halt(&self, endpoint: u8) -> Result<(), TransportError>;
+    fn clear_halts(&self) -> Result<(), TransportError>;
+    fn write(&self, data: &[u8], timeout: Duration) -> Result<usize, TransportError>;
+    fn write_full(&self, data: &[u8], timeout: Duration) -> Result<(), TransportError>;
+    fn write_full_counted(&self, data: &[u8], timeout: Duration) -> Result<(), IncompleteWrite>;
+    fn read(&self, buf: &mut [u8], timeout: Duration) -> Result<usize, TransportError>;
+    fn read_flush(&self);
+}
+
+impl LcdBulk for RusbBulk {
+    fn open_device(device: Device<UsbContext>) -> Result<Self, TransportError> {
+        RusbBulk::open_device(device)
+    }
+
+    fn detach_and_configure_with_cancel(
+        &mut self,
+        name: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<(), TransportError> {
+        RusbBulk::detach_and_configure_with_cancel(self, name, cancelled)
+    }
+
+    fn release(&self) {
+        RusbBulk::release(self)
+    }
+
+    fn clear_halt(&self, endpoint: u8) -> Result<(), TransportError> {
+        RusbBulk::clear_halt(self, endpoint)
+    }
+
+    fn clear_halts(&self) -> Result<(), TransportError> {
+        RusbBulk::clear_halts(self)
+    }
+
+    fn write(&self, data: &[u8], timeout: Duration) -> Result<usize, TransportError> {
+        RusbBulk::write(self, data, timeout)
+    }
+
+    fn write_full(&self, data: &[u8], timeout: Duration) -> Result<(), TransportError> {
+        RusbBulk::write_full(self, data, timeout)
+    }
+
+    fn write_full_counted(&self, data: &[u8], timeout: Duration) -> Result<(), IncompleteWrite> {
+        RusbBulk::write_full_counted(self, data, timeout)
+    }
+
+    fn read(&self, buf: &mut [u8], timeout: Duration) -> Result<usize, TransportError> {
+        RusbBulk::read(self, buf, timeout)
+    }
+
+    fn read_flush(&self) {
+        RusbBulk::read_flush(self)
+    }
+}
+
 /// USB bulk handle shared by the LCD stream and the HydroShift II control
 /// channel (pump/fan/ring RGB), plus the coordination that keeps control
 /// commands off the wire while the panel's ingest buffer is full.
@@ -121,8 +186,8 @@ fn queue_control(queue: &mut Vec<PendingCmd>, mut command: PendingCmd) {
 /// So while `streaming` is set, control writers queue their packet here and the
 /// stream thread — the only writer — flushes the queue once the panel reports
 /// headroom.
-pub struct LcdLink {
-    bulk: Mutex<RusbBulk>,
+pub struct LcdLink<B = RusbBulk> {
+    bulk: Mutex<B>,
     /// The rusb device the handle was opened from, so any core on this
     /// transport can close and reopen it (vendor ReInitDev).
     raw_device: Option<Device<UsbContext>>,
@@ -143,8 +208,8 @@ pub struct LcdLink {
     hide_frames: Mutex<[u8; 32]>,
 }
 
-impl LcdLink {
-    pub fn new(bulk: RusbBulk, raw_device: Option<Device<UsbContext>>) -> Self {
+impl<B: LcdBulk> LcdLink<B> {
+    pub fn new(bulk: B, raw_device: Option<Device<UsbContext>>) -> Self {
         Self {
             bulk: Mutex::new(bulk),
             raw_device,
@@ -177,7 +242,7 @@ impl LcdLink {
         self.stream_telemetry.lock().clone()
     }
 
-    pub fn lock(&self) -> MutexGuard<'_, RusbBulk> {
+    pub fn lock(&self) -> MutexGuard<'_, B> {
         self.bulk.lock()
     }
 
@@ -327,7 +392,7 @@ impl LcdLink {
     /// locks the header until a power cycle.
     fn reopen_locked_until(
         &self,
-        bulk: &mut RusbBulk,
+        bulk: &mut B,
         name: &str,
         deadline: Instant,
         cancelled: &dyn Fn() -> bool,
@@ -340,7 +405,7 @@ impl LcdLink {
         // Release the old claims before opening a replacement, avoiding EBUSY.
         bulk.release();
         std::thread::sleep(remaining_timeout(deadline, REOPEN_DELAY)?);
-        let mut t = RusbBulk::open_device(raw.clone()).context("reopening device")?;
+        let mut t = B::open_device(raw.clone()).context("reopening device")?;
         t.detach_and_configure_with_cancel(name, || Instant::now() >= deadline || cancelled())
             .context("configuring reopened device")?;
         if let Err(error) = t.clear_halts() {
@@ -710,9 +775,9 @@ fn is_overlay_ack(reply: &[u8]) -> bool {
     matches!(reply.first(), Some(&CMD_PUSH_PNG | &CMD_FRAME_RATE))
 }
 
-pub(crate) struct WinUsbLcdCore {
+pub(crate) struct WinUsbLcdCore<B = RusbBulk> {
     pub(crate) h264_transferred: Option<Arc<AtomicBool>>,
-    transport: SharedTransport,
+    transport: Arc<LcdLink<B>>,
     builder: PacketBuilder,
     screen: ScreenInfo,
     write_timeout: Duration,
@@ -826,9 +891,11 @@ impl WinUsbLcdCore {
             overlay_failing: false,
         })
     }
+}
 
+impl<B: LcdBulk> WinUsbLcdCore<B> {
     pub(crate) fn from_shared(
-        transport: SharedTransport,
+        transport: Arc<LcdLink<B>>,
         screen: ScreenInfo,
         name: String,
         write_timeout: Duration,
@@ -874,7 +941,7 @@ impl WinUsbLcdCore {
         &mut self.builder
     }
 
-    pub(crate) fn shared_transport(&self) -> SharedTransport {
+    pub(crate) fn shared_transport(&self) -> Arc<LcdLink<B>> {
         Arc::clone(&self.transport)
     }
 
@@ -1496,7 +1563,7 @@ impl WinUsbLcdCore {
 
     /// One guard across write, reply read and flush, as in `send_deferred`.
     fn send_overlay_packet(
-        link: &LcdLink,
+        link: &LcdLink<B>,
         packet: &[u8],
         timeout: Duration,
     ) -> Result<(), IncompleteWrite> {
