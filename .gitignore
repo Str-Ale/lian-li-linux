@@ -10,3 +10,5 @@ dist/
 .idea
 .cache
 /result
+__pycache__/
+.pytest_cache/
