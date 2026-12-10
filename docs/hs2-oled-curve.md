@@ -121,29 +121,32 @@ If the card shows "No 3D themes found in" and a folder instead of a grid, the da
 The card can also show these messages:
 
 - "3D themes need H.264 streaming. Turn on "Use H.264" for this screen on the Devices page." appears when H.264 is off for the screen. The LCD then fails with the same advice on **Installation Health**.
-- "`<id>` is not in the 3D theme library. Import it again or choose another theme." appears when the entry names a theme that the library lacks while the library holds other themes. With an empty library, the card shows the empty state instead. **Installation Health** shows "3D theme '`<id>`' is not in the theme library `<folder>`. Import it with: hs2-3d-import --dest `<folder>`".
+- "`<id>` is not in the 3D theme library. Import it again or choose another theme." appears when the entry names a theme that the library lacks while the library holds other themes. With an empty library, the card shows the empty state instead. **Installation Health** shows "3D theme '`<id>`' is not in the theme library `<folder>`. Import it with: hs2-3d-import --source `<L-Connect hydroshift-ii-oled-curve folder>` --dest `<folder>`". The folder after `--dest` is shell-quoted when it needs to be. For the system service, import into your user folder and copy the library, as [With the system service](#with-the-system-service) explains.
 - Under **Orientation**, "3D themes play in the orientation L-Connect 3 made them for." replaces the picker.
 
-Choosing another theme resets all value settings.
+Choosing another theme resets all value settings. Clicking the selected theme again keeps them.
 
 Each value position in the theme gets a block (**Value 1**, **Value 2**) with these settings:
 
-- **Shows** selects the metric drawn there, from the labels the theme provides. Changing it resets that value's sensor and bar maximum.
-- **Sensor** defaults to **Automatic**: the daemon picks a sensor for the metric if this machine has one. When no sensor is picked and there is no automatic one, the card says "Pick a sensor; there's no automatic one for this value." Without a reading, only the label and unit are drawn.
+- **Shows** selects the metric drawn there, by name, from the labels the theme provides. Changing it resets that value's sensor and bar maximum.
+- **Sensor** defaults to **Automatic**: the daemon picks a sensor for the metric if this machine has one. Without a reading, only the label and unit are drawn.
+  - When no sensor is picked and there is no automatic one, the card says "Pick a sensor; there's no automatic one for this value."
+  - A picked sensor that is no longer available shows as "Sensor not available", with the hint "The picked sensor is not available on this machine. Pick another sensor or choose Automatic."
+  - If a value's sensor is not available yet, for example before the network is up, the daemon looks for it again about every 2 s, so the value appears once the sensor does.
 - **Bar max** appears for a value position that has a progress bar (such as 3D12robotic's) when its unit is GHz, V, MB/s, RPM, W or GB, and is entered in the unit shown next to it. Percent and °C bars always span 0-100. Other bars span 0 to **Bar max**, or 0-100 by default. Network bars always count in MB/s, even while the text shows KB/s. **Reset to default** clears the value.
 
-The table shows, for each unit, which metrics can use an automatic sensor, which always need a picked sensor, and how values are formatted.
+The table shows, for each unit, which metrics can use an automatic sensor, which always need a picked sensor, and how values are formatted. Each metric is listed by its name in **Shows**, followed by its id in theme files.
 
 | Unit | Automatic sensor, if found | Needs a picked sensor | Shown as |
 |---|---|---|---|
-| % | CPULOAD, GPULOAD, RAMLOAD | DRVLOAD | Whole number |
-| °C | CPUTEMP, GPUTEMP | HDDTEMP | Whole number |
-| RPM | | CPUFAN, GPUFAN, PUMPLIANLI | Whole number |
-| W | | CPUPWR, GPUPWR | Whole number |
-| V | | CPUVOLTAGE, GPUVOLTAGE | Two decimals, from a sensor in mV |
-| GHz | GPUCLOCK_G | CPUCLOCK_G | Two decimals, from a sensor in MHz |
-| GB | RAM_GB | | One decimal |
-| KB/s, MB/s | UPSPEED, DOWNDSPEED | | KB/s as a whole number below 1 MB/s; otherwise MB/s with one decimal |
+| % | CPU usage (CPULOAD), GPU usage (GPULOAD), Memory usage (RAMLOAD) | Drive usage (DRVLOAD) | Whole number |
+| °C | CPU temperature (CPUTEMP), GPU temperature (GPUTEMP) | Drive temperature (HDDTEMP) | Whole number |
+| RPM | | CPU fan speed (CPUFAN), GPU fan speed (GPUFAN), Pump speed (PUMPLIANLI) | Whole number |
+| W | | CPU power (CPUPWR), GPU power (GPUPWR) | Whole number |
+| V | | CPU voltage (CPUVOLTAGE), GPU voltage (GPUVOLTAGE) | Two decimals, from a sensor in mV |
+| GHz | GPU core clock (GPUCLOCK_G) | CPU clock (CPUCLOCK_G) | Two decimals, from a sensor in MHz |
+| GB | Memory used (RAM_GB) | | One decimal |
+| KB/s, MB/s | Network upload (UPSPEED), Network download (DOWNDSPEED) | | KB/s as a whole number below 1 MB/s; otherwise MB/s with one decimal |
 
 Negative readings show as 0. Values with four or more digits use the theme's 4-digit sprite set. The formatting rules and the digit-set choice are provisional until a capture of L-Connect confirms them.
 
@@ -304,7 +307,7 @@ The fork keeps the transform from your monitor rule. This affects every Lian Li 
    systemctl --user restart lianli-session
    ```
 
-Transforms 0-3 are supported. lianli-session cannot undo a flipped transform (4-7), so it replaces it with normal: the panel shows the desktop unrotated, in its native portrait orientation. Each time the stream starts, the session log has one warning: "Desktop capture cannot undo transform N (...) on Hyprland output LianLi-...; streaming it unrotated". A rotation change that Hyprland reports while the panel streams stops the stream with "Owned output rotation changed during playback".
+Transforms 0-3 are supported. lianli-session cannot undo a flipped transform (4-7), so it replaces it with normal: the panel shows the desktop unrotated, in its native portrait orientation. Each time the stream starts, the session log has one warning: "Desktop capture cannot undo transform N (...) on Hyprland output LianLi-...; streaming it unrotated". A rotation change that Hyprland reports while the panel streams stops the stream with "Owned output rotation changed during playback", or with "Flipped output transforms are not supported for desktop capture" if the new transform is flipped (4-7).
 
 KDE Plasma (KWin) rotates the output itself and is not affected by this change. Set the rotation in KDE's display settings.
 
@@ -398,8 +401,9 @@ Init runs again when the wanted HideShowFrames value differs from the last one s
   - the stream thread sends the FrameRate and PushPng pair between chunks and between QueryBlock polls, at most every 900 ms;
   - the FrameRate value is the theme's frame rate, rounded;
   - a newer overlay replaces one that has not been sent yet;
-  - PNGs are limited to 1 MiB;
-  - a failed overlay is dropped without stopping the video.
+  - PNGs are limited to 1 MiB.
+
+  A failed overlay that sent nothing is dropped and the video continues. If part of an overlay may have reached the panel, the daemon treats the stream as interrupted, as it does for a failed video chunk, and recreates the LCD within its usual retry limit.
 - **Acks.** PushPng and FrameRate acks can arrive late, ahead of a QueryBlock reply, and their byte 8 is not a buffer level. The fork reads up to three replies and skips these acks. The examples below come from the fork's tests; the PushPng ack was captured from L-Connect at buffer level 3-4:
 
   ```text
