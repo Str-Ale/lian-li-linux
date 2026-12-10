@@ -6,7 +6,7 @@ import { useConfigStore } from "@/stores/config";
 import { useLcdStore } from "@/stores/lcd";
 import { useTheme3dStore } from "@/stores/theme3d";
 import { enumerateSensorsAsOptions, optionForConfig, decodeOption } from "@/stores/sensorOptions";
-import { AUTOMATIC_CATEGORIES, barMaxSuffix, metricCategory } from "@/utils/theme3dMetrics";
+import { AUTOMATIC_CATEGORIES, barMaxSuffix, metricCategory, metricLabelKey } from "@/utils/theme3dMetrics";
 import NumberField from "@/components/common/NumberField.vue";
 import SensorSelect from "@/components/common/SensorSelect.vue";
 import Theme3dGrid from "@/components/lcd/Theme3dGrid.vue";
@@ -75,7 +75,12 @@ function showsBarMax(index: number): boolean {
   return !!summary.value?.slots[index]?.has_bar && barSuffix(index) !== null;
 }
 
-const metricOptions = computed(() => (summary.value?.labels ?? []).map((label) => ({ label, value: label })));
+const metricOptions = computed(() =>
+  (summary.value?.labels ?? []).map((metric) => {
+    const key = metricLabelKey(metric);
+    return { label: key ? t(key) : metric, value: metric };
+  }),
+);
 
 function onMetric(index: number, value: string) {
   const slot = slotConfig(index);
