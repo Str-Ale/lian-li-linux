@@ -10,8 +10,8 @@ Moves and calibration wait until the daemon expects the screen to have stopped, 
 with an error if they failed. Add --no-wait to return once the daemon has started them.
 
 The motors cannot report their position, so the daemon remembers the last move. Keep the
-screen's path clear, and calibrate again after L-Connect 3, a remount or an interrupted
-move has changed it.
+screen's path clear, and calibrate again after L-Connect 3 moved it, after a move by hand,
+a blocked or stalled move, an AIO power loss or reset during a move, or a remount.
 """
 import json
 import os
