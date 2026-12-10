@@ -1,15 +1,18 @@
 use lianli_shared::ipc::IpcResponse;
 use lianli_shared::theme3d::{
-    list_themes, Theme3dManifest, Theme3dSlotSummary, Theme3dSummary, THEME3D_DIR_NAME,
+    list_themes, Theme3dLibrary, Theme3dManifest, Theme3dSlotSummary, Theme3dSummary,
 };
 use std::path::{Path, PathBuf};
 
-pub fn list(config_directory: &Path) -> IpcResponse {
-    let summaries: Vec<Theme3dSummary> = list_themes(&config_directory.join(THEME3D_DIR_NAME))
+pub fn list(library: &Path) -> IpcResponse {
+    let themes = list_themes(library)
         .into_iter()
         .map(|(folder, manifest)| summarize(folder, manifest))
         .collect();
-    IpcResponse::ok(summaries)
+    IpcResponse::ok(Theme3dLibrary {
+        folder: library.to_path_buf(),
+        themes,
+    })
 }
 
 fn summarize(folder: PathBuf, manifest: Theme3dManifest) -> Theme3dSummary {
@@ -37,6 +40,7 @@ fn summarize(folder: PathBuf, manifest: Theme3dManifest) -> Theme3dSummary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lianli_shared::theme3d::library_folder;
 
     const MANIFEST: &str = r#"{"version":1,"id":"3D9tech","name":"3D9tech","fps":25.0,"video":"video.h264",
       "video_mp4":"video.mp4","preview":"preview.jpg","hide_ranges":[[150,308]],
@@ -46,18 +50,23 @@ mod tests {
     #[test]
     fn list_returns_library_and_empty_when_missing() {
         let config = tempfile::tempdir().unwrap();
-        let empty = list(config.path());
-        assert!(matches!(&empty, IpcResponse::Ok { data } if data == &serde_json::json!([])));
+        let library = library_folder(&config.path().join("config.json"));
+        assert_eq!(library, config.path().join("3d-themes"));
+        let expected_folder = serde_json::json!(library);
+        let empty = list(&library);
+        assert!(matches!(&empty, IpcResponse::Ok { data }
+            if data == &serde_json::json!({"folder": expected_folder, "themes": []})));
 
-        let folder = config.path().join(THEME3D_DIR_NAME).join("3D9tech");
+        let folder = library.join("3D9tech");
         std::fs::create_dir_all(&folder).unwrap();
         std::fs::write(folder.join("theme.json"), MANIFEST).unwrap();
         std::fs::write(folder.join("preview.jpg"), b"\xff\xd8x").unwrap();
 
-        let IpcResponse::Ok { data } = list(config.path()) else {
+        let IpcResponse::Ok { data } = list(&library) else {
             panic!("expected ok");
         };
-        let summaries = data.as_array().unwrap();
+        assert_eq!(data["folder"], expected_folder);
+        let summaries = data["themes"].as_array().unwrap();
         assert_eq!(summaries.len(), 1);
         let summary = &summaries[0];
         assert_eq!(summary["id"], "3D9tech");

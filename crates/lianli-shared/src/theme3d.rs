@@ -89,6 +89,12 @@ pub struct Theme3dSlotSummary {
     pub has_bar: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Theme3dLibrary {
+    pub folder: PathBuf,
+    pub themes: Vec<Theme3dSummary>,
+}
+
 const METRICS: &[(&str, Theme3dUnit, Option<SensorCategory>)] = &[
     (
         "CPULOAD",

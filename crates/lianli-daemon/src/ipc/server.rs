@@ -672,13 +672,8 @@ fn handle_request(
 
         IpcRequest::GetLcdTemplates => super::templates::get(state),
         IpcRequest::List3dThemes => {
-            let config_directory = state
-                .lock()
-                .config_path
-                .parent()
-                .unwrap_or(Path::new("."))
-                .to_path_buf();
-            super::theme3d::list(&config_directory)
+            let library = lianli_shared::theme3d::library_folder(&state.lock().config_path);
+            super::theme3d::list(&library)
         }
         IpcRequest::SetLcdTemplates { templates } => super::templates::set(state, tx, templates),
         IpcRequest::MergeLcdTemplates { originals, copies } => {

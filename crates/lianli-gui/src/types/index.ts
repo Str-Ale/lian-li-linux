@@ -362,6 +362,11 @@ export interface Theme3dSummary {
   preview_jpeg_base64: string;
 }
 
+export interface Theme3dLibrary {
+  folder: string;
+  themes: Theme3dSummary[];
+}
+
 export type MediaFit = "stretch" | "contain" | "cover";
 
 export interface MediaFraming {
