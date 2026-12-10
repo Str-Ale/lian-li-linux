@@ -1,0 +1,119 @@
+#!/usr/bin/python3
+"""Move the HydroShift II OLED Curve's motorised screen through lianli-daemon.
+
+  hs2-motor status
+  hs2-motor calibrate            home both motors, then go to the default height
+  hs2-motor angle 30             tilt in degrees (0-45); +5 / -5 for relative
+  hs2-motor height 60            height in percent (0-100); +10 / -10 for relative
+  hs2-motor set 30 60            angle and height together
+Add --no-wait to return before the movement finishes.
+
+The motors cannot report their position, so the daemon remembers the last move. Keep the
+screen's path clear, and calibrate again after L-Connect 3, a remount or an interrupted
+move has changed it.
+"""
+import json
+import os
+import socket
+import sys
+import time
+
+SOCKET = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "lianli-daemon.sock")
+
+
+def call(method, params=None):
+    request = {"method": method}
+    if params is not None:
+        request["params"] = params
+    with socket.socket(socket.AF_UNIX) as s:
+        s.settimeout(10)
+        s.connect(SOCKET)
+        s.sendall(json.dumps(request).encode() + b"\n")
+        data = b""
+        while not data.endswith(b"\n"):
+            chunk = s.recv(1 << 16)
+            if not chunk:
+                break
+            data += chunk
+    reply = json.loads(data)
+    if reply.get("status") != "ok":
+        sys.exit(f"hs2-motor: {reply.get('message') or reply}")
+    return reply.get("data")
+
+
+def guarded(method, params):
+    info = call("GetDaemonInfo")
+    guard = {k: info[k] for k in ("version", "protocol_version", "instance_id")}
+    guard["client_version"] = guard.pop("version")
+    return call("Guarded", {"guard": guard, "request": {"method": method, "params": params}})
+
+
+def status():
+    return call("GetScreenPosition", {})
+
+
+def show(pos):
+    if not pos["calibrated"]:
+        print("Position unknown: run `hs2-motor calibrate` first.")
+    else:
+        print(f"Angle {pos['angle']:g}° (0-{pos['angle_max']:g}), height {pos['height']:g}%"
+              + ("  [moving]" if pos["moving"] else ""))
+    if pos.get("last_error"):
+        print(f"Last error: {pos['last_error']}")
+
+
+def wait():
+    deadline = time.monotonic() + 45
+    while time.monotonic() < deadline:
+        pos = status()
+        if not pos["moving"]:
+            return pos
+        time.sleep(0.5)
+    return status()
+
+
+def value(arg, current, name):
+    try:
+        number = float(arg)
+    except ValueError:
+        sys.exit(f"hs2-motor: {name} must be a number, got {arg!r}")
+    if arg[0] in "+-":
+        if current is None:
+            sys.exit("hs2-motor: position unknown, run `hs2-motor calibrate` first")
+        return current + number
+    return number
+
+
+def main(argv):
+    no_wait = "--no-wait" in argv
+    args = [a for a in argv if a != "--no-wait"]
+    if not args or args[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return
+    cmd, rest = args[0], args[1:]
+    if cmd == "status" and not rest:
+        show(status())
+        return
+    if cmd == "calibrate" and not rest:
+        guarded("CalibrateScreenPosition", {})
+        print("Calibrating...")
+    elif cmd in ("angle", "height", "set") and len(rest) == (2 if cmd == "set" else 1):
+        pos = status()
+        params = {}
+        if cmd in ("angle", "set"):
+            params["angle"] = value(rest[0], pos["angle"], "angle")
+        if cmd in ("height", "set"):
+            params["height"] = value(rest[-1], pos["height"], "height")
+        target = guarded("SetScreenPosition", params)
+        print(f"Moving to angle {target['angle']:g}°, height {target['height']:g}%...")
+    else:
+        sys.exit(__doc__.strip())
+    if not no_wait:
+        show(wait())
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except (ConnectionError, FileNotFoundError) as e:
+        sys.exit(f"hs2-motor: cannot reach lianli-daemon ({e})")
