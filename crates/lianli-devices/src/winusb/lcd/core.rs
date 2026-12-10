@@ -2553,82 +2553,195 @@ mod local_player_tests {
 
 #[cfg(test)]
 mod overlay_interruption_tests {
+    use super::super::overlay::overlay_packets;
     use super::*;
+    use crate::crypto::{CMD_QUERY_BLOCK, CMD_START_PLAY, CMD_STOP_PLAY};
+    use des::cipher::{block_padding::Pkcs7, BlockDecryptMut, KeyIvInit};
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
 
-    fn overlay() -> Vec<Vec<u8>> {
-        vec![b"frame rate".to_vec(), b"png".to_vec()]
+    #[derive(Clone, Copy)]
+    enum PushPng {
+        SentNothing,
+        CutOff,
     }
 
-    #[test]
-    fn overlay_that_sent_nothing_leaves_the_stream_playing() {
-        let mut playback = PlaybackState::default();
-        let mut delivered = Vec::new();
-        playback
-            .write(|| {
-                delivered.push("chunk 1");
-                Ok(())
-            })
-            .unwrap();
-        let mut failing = false;
-        write_overlay_batch(&mut playback, &mut failing, &overlay(), |_| {
-            Err(IncompleteWrite {
-                written: 0,
-                sent_nothing: true,
-                error: rusb::Error::Timeout.into(),
-            })
-        })
-        .unwrap();
-        assert!(failing);
-        playback
-            .write(|| {
-                delivered.push("chunk 2");
-                Ok(())
-            })
-            .unwrap();
-        playback
-            .stop(|| {
-                delivered.push("stop");
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(delivered, ["chunk 1", "chunk 2", "stop"]);
+    /// Stands in for the panel: records what reaches it and acks StartPlay
+    /// and QueryBlock with the next scripted buffer level.
+    struct Panel {
+        levels: RefCell<VecDeque<u8>>,
+        push_png: PushPng,
+        replies: RefCell<VecDeque<[u8; 9]>>,
+        received: RefCell<Vec<&'static str>>,
     }
 
-    #[test]
-    fn overlay_cut_off_part_way_interrupts_the_stream_like_a_failed_chunk() {
-        let mut playback = PlaybackState::default();
-        let mut delivered = Vec::new();
-        playback
-            .write(|| {
-                delivered.push("chunk 1");
-                Ok(())
-            })
-            .unwrap();
-        let error = write_overlay_batch(&mut playback, &mut false, &overlay(), |packet| {
-            if packet == b"png" {
-                delivered.push("part of png");
-                return Err(IncompleteWrite {
-                    written: 2,
-                    sent_nothing: false,
-                    error: rusb::Error::Timeout.into(),
-                });
+    impl Panel {
+        fn new(levels: impl IntoIterator<Item = u8>, push_png: PushPng) -> Self {
+            Self {
+                levels: RefCell::new(levels.into_iter().collect()),
+                push_png,
+                replies: RefCell::default(),
+                received: RefCell::default(),
             }
-            delivered.push("frame rate");
+        }
+
+        fn received(&self) -> Vec<&'static str> {
+            self.received.borrow().clone()
+        }
+    }
+
+    fn opcode(packet: &[u8]) -> u8 {
+        let mut header = packet[..504].to_vec();
+        cbc::Decryptor::<des::Des>::new_from_slices(b"slv3tuzx", b"slv3tuzx")
+            .unwrap()
+            .decrypt_padded_mut::<Pkcs7>(&mut header)
+            .unwrap()[0]
+    }
+
+    impl LcdBulk for Panel {
+        fn open_device(_: Device<UsbContext>) -> Result<Self, TransportError> {
+            panic!("unexpected reopen")
+        }
+
+        fn detach_and_configure_with_cancel(
+            &mut self,
+            _: &str,
+            _: impl Fn() -> bool,
+        ) -> Result<(), TransportError> {
+            panic!("unexpected reopen")
+        }
+
+        fn release(&self) {
+            panic!("unexpected reopen")
+        }
+
+        fn clear_halt(&self, _: u8) -> Result<(), TransportError> {
+            panic!("unexpected halt recovery")
+        }
+
+        fn clear_halts(&self) -> Result<(), TransportError> {
+            panic!("unexpected halt recovery")
+        }
+
+        fn write(&self, _: &[u8], _: Duration) -> Result<usize, TransportError> {
+            panic!("unexpected single transfer")
+        }
+
+        fn write_full(&self, packet: &[u8], _: Duration) -> Result<(), TransportError> {
+            let command = opcode(packet);
+            self.received.borrow_mut().push(match command {
+                CMD_START_PLAY => "StartPlay",
+                CMD_QUERY_BLOCK => "QueryBlock",
+                CMD_GET_H2_PARAMS => "GetH2Params",
+                CMD_STOP_PLAY => "StopPlay",
+                other => panic!("unexpected LCD command {other:#04x}"),
+            });
+            if matches!(command, CMD_START_PLAY | CMD_QUERY_BLOCK) {
+                if let Some(level) = self.levels.borrow_mut().pop_front() {
+                    self.replies
+                        .borrow_mut()
+                        .push_back([command, 0, 0, 0, 0, 0, 0, 0, level]);
+                }
+            }
             Ok(())
-        })
-        .unwrap_err();
-        assert!(error.is::<LcdTransferInterrupted>(), "{error:#}");
-        let next_chunk = playback.write(|| {
-            delivered.push("chunk 2");
-            Ok(())
-        });
-        assert!(next_chunk.unwrap_err().is::<LcdTransferInterrupted>());
-        assert!(playback
-            .stop(|| {
-                delivered.push("stop");
-                Ok(())
-            })
-            .is_err());
-        assert_eq!(delivered, ["chunk 1", "frame rate", "part of png"]);
+        }
+
+        fn write_full_counted(&self, packet: &[u8], _: Duration) -> Result<(), IncompleteWrite> {
+            match (opcode(packet), self.push_png) {
+                (CMD_FRAME_RATE, _) => {
+                    self.received.borrow_mut().push("FrameRate");
+                    Ok(())
+                }
+                (CMD_PUSH_PNG, PushPng::SentNothing) => Err(IncompleteWrite {
+                    written: 0,
+                    sent_nothing: true,
+                    error: rusb::Error::Timeout.into(),
+                }),
+                (CMD_PUSH_PNG, PushPng::CutOff) => {
+                    self.received.borrow_mut().push("part of PushPng");
+                    Err(IncompleteWrite {
+                        written: 512,
+                        sent_nothing: false,
+                        error: rusb::Error::Timeout.into(),
+                    })
+                }
+                (other, _) => panic!("unexpected overlay command {other:#04x}"),
+            }
+        }
+
+        fn read(&self, buf: &mut [u8], _: Duration) -> Result<usize, TransportError> {
+            let reply = self
+                .replies
+                .borrow_mut()
+                .pop_front()
+                .ok_or(rusb::Error::Timeout)?;
+            buf[..reply.len()].copy_from_slice(&reply);
+            Ok(reply.len())
+        }
+
+        fn read_flush(&self) {
+            self.replies.borrow_mut().clear();
+        }
+    }
+
+    /// A 3D theme stream after its overlay thread queued a PNG.
+    fn streaming_with_overlay(panel: Panel) -> WinUsbLcdCore<Panel> {
+        let mut core = WinUsbLcdCore::from_shared(
+            Arc::new(LcdLink::new(panel, None)),
+            ScreenInfo::HYDROSHIFT2_OLED_CURVE,
+            "HydroShift II OLED Curve".into(),
+            Duration::from_secs(2),
+            Duration::from_millis(200),
+            true,
+        );
+        core.stream_begin();
+        let overlay = overlay_packets(&mut PacketBuilder::new(), b"png", 30).unwrap();
+        core.transport.queue_overlay(overlay);
+        core
+    }
+
+    #[test]
+    fn overlay_that_sent_nothing_is_dropped_and_the_stream_goes_on() {
+        let mut core = streaming_with_overlay(Panel::new([2, 2], PushPng::SentNothing));
+        let stop = AtomicBool::new(false);
+        for _ in 0..2 {
+            core.send_h264_chunk(&[0; 4], false, 1, 0, &stop).unwrap();
+        }
+        core.stream_end(true, true).unwrap();
+        assert_eq!(
+            core.transport.lock().received(),
+            ["StartPlay", "FrameRate", "StartPlay", "StopPlay"]
+        );
+    }
+
+    #[test]
+    fn overlay_cut_off_part_way_ends_the_stream_tagged_with_nothing_after_it() {
+        for (levels, received) in [
+            // The overlay goes out after the chunk.
+            (
+                vec![2],
+                ["StartPlay", "FrameRate", "part of PushPng"].as_slice(),
+            ),
+            // It goes out between QueryBlock polls while the buffer drains.
+            (
+                vec![4, 4],
+                ["StartPlay", "QueryBlock", "FrameRate", "part of PushPng"].as_slice(),
+            ),
+        ] {
+            let mut core = streaming_with_overlay(Panel::new(levels, PushPng::CutOff));
+            // The playback latch does not gate GetH2Params, so due telemetry
+            // shows any step that runs after the cut-off.
+            core.transport.request_stream_telemetry();
+            core.last_telemetry_query = None;
+            let stop = AtomicBool::new(false);
+            let error = core
+                .send_h264_chunk(&[0; 4], false, 1, 0, &stop)
+                .unwrap_err();
+            assert!(error.is::<LcdTransferInterrupted>(), "{error:#}");
+            let next_chunk = core.send_h264_chunk(&[0; 4], false, 1, 0, &stop);
+            assert!(next_chunk.unwrap_err().is::<LcdTransferInterrupted>());
+            assert!(core.stream_end(false, true).is_err());
+            assert_eq!(core.transport.lock().received(), received);
+        }
     }
 }
