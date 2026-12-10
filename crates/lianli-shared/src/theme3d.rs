@@ -169,7 +169,24 @@ fn rect_in_panel(rect: [i32; 4]) -> bool {
             .is_some_and(|bottom| bottom <= PANEL_HEIGHT)
 }
 
+fn is_bare_file_name(name: &str) -> bool {
+    let mut components = Path::new(name).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    )
+}
+
 fn validate_manifest(manifest: &Theme3dManifest) -> Result<()> {
+    for (field, value) in [
+        ("video", &manifest.video),
+        ("video_mp4", &manifest.video_mp4),
+        ("preview", &manifest.preview),
+    ] {
+        if !is_bare_file_name(value) {
+            bail!("manifest '{field}' must be a bare file name, got '{value}'");
+        }
+    }
     if manifest.version != MANIFEST_VERSION {
         bail!(
             "unsupported 3D theme manifest version {} (expected {MANIFEST_VERSION})",
@@ -306,6 +323,25 @@ mod tests {
                 valid,
                 "{count} slots"
             );
+        }
+    }
+
+    #[test]
+    fn manifest_rejects_file_names_that_leave_the_theme_folder() {
+        for field in ["video", "video_mp4", "preview"] {
+            for bad in ["/etc/x", "../x", "sub/x", "", "."] {
+                let json = serde_json::from_str::<serde_json::Value>(MANIFEST)
+                    .map(|mut value| {
+                        value[field] = bad.into();
+                        value.to_string()
+                    })
+                    .unwrap();
+                let dir = tempdir_with("theme.json", &json);
+                assert!(
+                    load_manifest(&dir.path().join("theme.json")).is_err(),
+                    "{field}={bad:?}"
+                );
+            }
         }
     }
 
