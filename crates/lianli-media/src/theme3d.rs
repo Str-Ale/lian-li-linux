@@ -212,12 +212,44 @@ impl SensorLookup {
 
     fn resolve(&self, sensors: &[SensorInfo]) -> Option<ResolvedSensor> {
         match self {
-            Self::Source(source) => resolve_sensor_source(source, sensors),
+            Self::Source(source) => resolve_listed(source, sensors),
             Self::Category(category) => {
-                resolve_sensor_source(&pick_source_for_category(*category, sensors)?, sensors)
+                resolve_listed(&pick_source_for_category(*category, sensors)?, sensors)
             }
         }
     }
+
+    /// Automatic picks from the sensor list, and a rate sensor takes its divider from it.
+    fn reads_list(&self) -> bool {
+        match self {
+            Self::Source(source) => is_rate(source),
+            Self::Category(_) => true,
+        }
+    }
+}
+
+fn is_rate(source: &SensorSourceConfig) -> bool {
+    matches!(
+        source,
+        SensorSourceConfig::NetworkRx { .. }
+            | SensorSourceConfig::NetworkTx { .. }
+            | SensorSourceConfig::DiskRead { .. }
+            | SensorSourceConfig::DiskWrite { .. }
+    )
+}
+
+/// A rate sensor resolves even while its device is missing, and its divider
+/// comes from the list. One the list lacks, such as on an interface added
+/// since, waits for a listing that has it, because divider 1 would show bytes
+/// per second as megabytes per second.
+fn resolve_listed(source: &SensorSourceConfig, sensors: &[SensorInfo]) -> Option<ResolvedSensor> {
+    if is_rate(source) {
+        let target = source.to_sensor_source();
+        if !sensors.iter().any(|sensor| sensor.source == target) {
+            return None;
+        }
+    }
+    resolve_sensor_source(source, sensors)
 }
 
 /// A sensor missing when the theme is prepared, such as the network before its
@@ -254,7 +286,10 @@ impl SlotSensor {
     }
 }
 
-/// The sensors that Automatic picks and sensor dividers come from.
+/// The sensors that Automatic picks and sensor dividers come from. A lookup
+/// whose result depends on the list refreshes it first. Only Automatic lists
+/// NVIDIA GPUs, because that runs nvidia-smi and a picked NVIDIA sensor needs
+/// no divider.
 struct SensorList {
     sensors: Vec<SensorInfo>,
     devices: Option<Vec<Vec<OsString>>>,
@@ -283,8 +318,20 @@ impl SensorList {
     }
 
     fn resolve(&mut self, lookup: &SensorLookup, now: Instant) -> Option<ResolvedSensor> {
+        self.resolve_with(lookup, now, sensor_devices, relist)
+    }
+
+    fn resolve_with(
+        &mut self,
+        lookup: &SensorLookup,
+        now: Instant,
+        devices: impl FnOnce() -> Vec<Vec<OsString>>,
+        relist: impl FnOnce(&[SensorInfo]) -> Vec<SensorInfo>,
+    ) -> Option<ResolvedSensor> {
+        if lookup.reads_list() {
+            self.refresh_with(devices(), relist);
+        }
         if let SensorLookup::Category(category) = lookup {
-            self.refresh_with(sensor_devices(), relist);
             // Waiting for the listing keeps the pick preparation makes, which prefers NVIDIA.
             if may_pick_nvidia(*category)
                 && self.refresh_nvidia(now, nvidia_driver_lists_gpus, list_nvidia_gpus)
@@ -295,9 +342,9 @@ impl SensorList {
         lookup.resolve(&self.sensors)
     }
 
-    /// The list from preparation lacks drivers and network interfaces added
-    /// since. Listing again only when those change keeps a sensor this machine
-    /// lacks from reading every hwmon input on each retry.
+    /// The list from preparation lacks drivers, network interfaces and disks
+    /// added since. Listing again only when those change keeps a sensor this
+    /// machine lacks from reading every hwmon input on each retry.
     fn refresh_with(
         &mut self,
         devices: Vec<Vec<OsString>>,
@@ -391,9 +438,11 @@ fn list_nvidia_gpus() -> Option<Receiver<Vec<SensorInfo>>> {
     }
 }
 
-/// A late amdgpu adds a hwmon device too, which covers its GPU usage sensor.
+/// Names the hwmon devices, network interfaces and disks that relist lists
+/// sensors for. A late amdgpu adds a hwmon device too, which covers its GPU
+/// usage sensor.
 fn sensor_devices() -> Vec<Vec<OsString>> {
-    ["/sys/class/hwmon", "/sys/class/net"]
+    ["/sys/class/hwmon", "/sys/class/net", "/sys/block"]
         .into_iter()
         .map(|dir| {
             let mut names: Vec<OsString> = std::fs::read_dir(dir)
@@ -408,10 +457,24 @@ fn sensor_devices() -> Vec<Vec<OsString>> {
         .collect()
 }
 
-/// Lists hwmon, AMD GPU and network sensors again and keeps the rest from
-/// preparation. NVIDIA GPUs are listed apart because that runs nvidia-smi, and
-/// AMD GPU names come from lspci but only label sensors.
+/// Lists hwmon, AMD GPU, network and disk sensors again and keeps the rest
+/// from preparation. NVIDIA GPUs are listed apart because that runs
+/// nvidia-smi, and AMD GPU names come from lspci but only label sensors.
 fn relist(previous: &[SensorInfo]) -> Vec<SensorInfo> {
+    relist_with(previous, || {
+        let gpu_names = HashMap::new();
+        let mut sensors = hwmon::walk_hwmon(&gpu_names);
+        gpu::enumerate_amd(&gpu_names, &mut sensors);
+        net_disk::enumerate_network(&mut sensors);
+        net_disk::enumerate_disk(&mut sensors);
+        sensors
+    })
+}
+
+fn relist_with(
+    previous: &[SensorInfo],
+    list_devices: impl FnOnce() -> Vec<SensorInfo>,
+) -> Vec<SensorInfo> {
     let mut sensors: Vec<SensorInfo> = previous
         .iter()
         .filter(|sensor| {
@@ -420,14 +483,12 @@ fn relist(previous: &[SensorInfo]) -> Vec<SensorInfo> {
                 SensorSource::Hwmon { .. }
                     | SensorSource::AmdGpuUsage { .. }
                     | SensorSource::NetworkRate { .. }
+                    | SensorSource::DiskRate { .. }
             )
         })
         .cloned()
         .collect();
-    let gpu_names = HashMap::new();
-    sensors.extend(hwmon::walk_hwmon(&gpu_names));
-    gpu::enumerate_amd(&gpu_names, &mut sensors);
-    net_disk::enumerate_network(&mut sensors);
+    sensors.extend(list_devices());
     sensors
 }
 
@@ -1191,5 +1252,124 @@ mod tests {
             }
         }
         assert_eq!(started_at, [0, 2, 6, 14, 30, 62, 126, 190]);
+    }
+
+    fn rate_sensor(source: SensorSource) -> SensorInfo {
+        SensorInfo {
+            source,
+            sensor_name: None,
+            display_name: None,
+            divider: 1_000_000,
+            unit: lianli_shared::sensors::Unit::MBps,
+            current_value: Some(0.0),
+        }
+    }
+
+    fn device_names(names: &[&str]) -> Vec<Vec<OsString>> {
+        vec![names.iter().map(OsString::from).collect()]
+    }
+
+    #[test]
+    fn a_picked_rate_sensor_on_an_interface_added_later_reads_with_its_listed_divider() {
+        let wlan1 = rate_sensor(SensorSource::NetworkRate {
+            iface: "wlan1".into(),
+            direction: lianli_shared::sensors::NetDirection::Rx,
+        });
+        let picked = SensorSourceConfig::NetworkRx {
+            iface: "wlan1".into(),
+        };
+        let prepared = Instant::now();
+        let at = |seconds| prepared + Duration::from_secs(seconds);
+        // Preparation listed no wlan1, so the divider is not known yet.
+        let mut slot = SlotSensor::new(Some(SensorLookup::Source(picked)), &[], prepared);
+        let mut list = SensorList::new(&[]);
+        let mut retry = |seconds, devices: Vec<Vec<OsString>>, listed: Vec<SensorInfo>| {
+            slot.current(at(seconds), |lookup| {
+                list.resolve_with(lookup, at(seconds), || devices, |_| listed)
+            })
+        };
+
+        let before = retry(2, device_names(&["lo"]), Vec::new());
+        assert!(before.is_none(), "{before:?}");
+        let found = retry(4, device_names(&["lo", "wlan1"]), vec![wlan1]);
+        assert!(
+            matches!(
+                found,
+                Some(ResolvedSensor::NetworkRate {
+                    divider: 1_000_000,
+                    ..
+                })
+            ),
+            "{found:?}"
+        );
+    }
+
+    #[test]
+    fn a_picked_rate_sensor_lists_sensors_again_only_when_devices_change() {
+        let picked = SensorLookup::Source(SensorSourceConfig::DiskRead {
+            device: "sdz".into(),
+        });
+        let mut list = SensorList::new(&[]);
+        let relists = std::cell::Cell::new(0);
+        let now = Instant::now();
+        let mut resolve = |names: &[&str]| {
+            let devices = device_names(names);
+            list.resolve_with(
+                &picked,
+                now,
+                || devices,
+                |_| {
+                    relists.set(relists.get() + 1);
+                    Vec::new()
+                },
+            )
+        };
+
+        resolve(&["sda"]);
+        resolve(&["sda"]);
+        assert_eq!(relists.get(), 1);
+        resolve(&["sda", "sdb"]);
+        assert_eq!(relists.get(), 2);
+    }
+
+    #[test]
+    fn relisting_replaces_the_disks_from_preparation() {
+        use lianli_shared::sensors::{DiskDirection, NvidiaMetric};
+        let disk = |device: &str| SensorSource::DiskRate {
+            device: device.into(),
+            direction: DiskDirection::Read,
+        };
+        // NVIDIA GPUs are not listed again, so their entries stay.
+        let nvidia = SensorSource::NvidiaGpu {
+            gpu_index: 0,
+            metric: NvidiaMetric::Usage,
+        };
+        let prepared = [
+            gpu_sensor(nvidia.clone()),
+            rate_sensor(disk("sda")),
+            rate_sensor(disk("sdb")),
+        ];
+        let relisted = relist_with(&prepared, || {
+            vec![rate_sensor(disk("sda")), rate_sensor(disk("sdc"))]
+        });
+        let sources: Vec<SensorSource> = relisted.into_iter().map(|sensor| sensor.source).collect();
+        assert_eq!(sources, [nvidia, disk("sda"), disk("sdc")]);
+    }
+
+    #[test]
+    fn the_device_fingerprint_watches_every_listed_disk() {
+        let mut disks = Vec::new();
+        net_disk::enumerate_disk(&mut disks);
+        let fingerprint = sensor_devices();
+        for disk in disks {
+            let SensorSource::DiskRate { device, .. } = disk.source else {
+                panic!("{:?}", disk.source);
+            };
+            let device = OsString::from(device);
+            assert!(
+                fingerprint.iter().any(|names| names.contains(&device)),
+                "{device:?} is not watched"
+            );
+        }
     }
 }
