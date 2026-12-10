@@ -16,10 +16,12 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
-use tracing::debug;
+use tracing::{debug, warn};
 
 const SENSOR_RETRY: Duration = Duration::from_secs(2);
+const NVIDIA_LIST_MAX_WAIT: Duration = Duration::from_secs(64);
 const CANVAS_WIDTH: u32 = 1080;
 const CANVAS_HEIGHT: u32 = 2288;
 /// L-Connect advances each digit by its sprite length minus this many pixels,
@@ -256,6 +258,15 @@ impl SlotSensor {
 struct SensorList {
     sensors: Vec<SensorInfo>,
     devices: Option<Vec<Vec<OsString>>>,
+    nvidia: NvidiaListing,
+}
+
+/// Only nvidia-smi lists NVIDIA GPUs. It can take seconds and has no timeout
+/// here, so it runs on a thread of its own, never in the overlay worker.
+struct NvidiaListing {
+    running: Option<Receiver<Vec<SensorInfo>>>,
+    next: Option<Instant>,
+    wait: Duration,
 }
 
 impl SensorList {
@@ -263,12 +274,23 @@ impl SensorList {
         Self {
             sensors: sensors.to_vec(),
             devices: None,
+            nvidia: NvidiaListing {
+                running: None,
+                next: None,
+                wait: SENSOR_RETRY,
+            },
         }
     }
 
-    fn resolve(&mut self, lookup: &SensorLookup) -> Option<ResolvedSensor> {
-        if matches!(lookup, SensorLookup::Category(_)) {
+    fn resolve(&mut self, lookup: &SensorLookup, now: Instant) -> Option<ResolvedSensor> {
+        if let SensorLookup::Category(category) = lookup {
             self.refresh_with(sensor_devices(), relist);
+            // Waiting for the listing keeps the pick preparation makes, which prefers NVIDIA.
+            if may_pick_nvidia(*category)
+                && self.refresh_nvidia(now, nvidia_driver_lists_gpus, list_nvidia_gpus)
+            {
+                return None;
+            }
         }
         lookup.resolve(&self.sensors)
     }
@@ -284,6 +306,87 @@ impl SensorList {
         if self.devices.as_ref() != Some(&devices) {
             self.sensors = relist(&self.sensors);
             self.devices = Some(devices);
+        }
+    }
+
+    /// Lists NVIDIA GPUs when the driver shows one and the list has none, as
+    /// after a late driver load. When a listing finds none, as when nvidia-smi
+    /// cannot reach the driver, the wait before the next one doubles. Returns
+    /// whether a listing is running.
+    fn refresh_nvidia(
+        &mut self,
+        now: Instant,
+        driver_lists_gpus: impl FnOnce() -> bool,
+        start: impl FnOnce() -> Option<Receiver<Vec<SensorInfo>>>,
+    ) -> bool {
+        if let Some(running) = &self.nvidia.running {
+            match running.try_recv() {
+                Ok(listed) => {
+                    // Automatic GPU usage takes the first GPU listed, and
+                    // preparation lists NVIDIA before AMD.
+                    let at = self
+                        .sensors
+                        .iter()
+                        .position(|sensor| {
+                            matches!(sensor.source, SensorSource::AmdGpuUsage { .. })
+                        })
+                        .unwrap_or(self.sensors.len());
+                    let amd_and_after = self.sensors.split_off(at);
+                    self.sensors.extend(listed);
+                    self.sensors.extend(amd_and_after);
+                }
+                Err(TryRecvError::Empty) => return true,
+                Err(TryRecvError::Disconnected) => {}
+            }
+            self.nvidia.running = None;
+        }
+        let listed = self
+            .sensors
+            .iter()
+            .any(|sensor| matches!(sensor.source, SensorSource::NvidiaGpu { .. }));
+        if listed || self.nvidia.next.is_some_and(|next| now < next) || !driver_lists_gpus() {
+            return false;
+        }
+        self.nvidia.next = Some(now + self.nvidia.wait);
+        self.nvidia.wait = (self.nvidia.wait * 2).min(NVIDIA_LIST_MAX_WAIT);
+        self.nvidia.running = start();
+        self.nvidia.running.is_some()
+    }
+}
+
+fn may_pick_nvidia(category: SensorCategory) -> bool {
+    matches!(
+        category,
+        SensorCategory::GpuTemp
+            | SensorCategory::GpuUsage
+            | SensorCategory::GpuMemUsage
+            | SensorCategory::GpuMemFree
+            | SensorCategory::GpuMemTotal
+            | SensorCategory::GpuClockCore
+            | SensorCategory::GpuClockMemory
+    )
+}
+
+/// The NVIDIA driver adds a folder here for each GPU it drives.
+fn nvidia_driver_lists_gpus() -> bool {
+    std::fs::read_dir("/proc/driver/nvidia/gpus").is_ok_and(|mut gpus| gpus.next().is_some())
+}
+
+fn list_nvidia_gpus() -> Option<Receiver<Vec<SensorInfo>>> {
+    let (sender, receiver) = mpsc::sync_channel(1);
+    // Detached: nvidia-smi cannot be interrupted, and the thread holds only its sender.
+    let spawned = std::thread::Builder::new()
+        .name("lcd-3d-nvidia".into())
+        .spawn(move || {
+            let mut sensors = Vec::new();
+            gpu::enumerate_nvidia(&mut sensors);
+            let _ = sender.send(sensors);
+        });
+    match spawned {
+        Ok(_) => Some(receiver),
+        Err(error) => {
+            warn!("Cannot list NVIDIA GPUs for a 3D theme: {error}");
+            None
         }
     }
 }
@@ -306,8 +409,8 @@ fn sensor_devices() -> Vec<Vec<OsString>> {
 }
 
 /// Lists hwmon, AMD GPU and network sensors again and keeps the rest from
-/// preparation: listing NVIDIA GPUs runs nvidia-smi, and AMD GPU names come
-/// from lspci but only label sensors.
+/// preparation. NVIDIA GPUs are listed apart because that runs nvidia-smi, and
+/// AMD GPU names come from lspci but only label sensors.
 fn relist(previous: &[SensorInfo]) -> Vec<SensorInfo> {
     let mut sensors: Vec<SensorInfo> = previous
         .iter()
@@ -497,7 +600,8 @@ impl Theme3dAsset {
     }
 
     pub fn read_values(&self) -> Vec<Option<f32>> {
-        self.read_values_at(Instant::now(), SensorList::resolve)
+        let now = Instant::now();
+        self.read_values_at(now, |list, lookup| list.resolve(lookup, now))
     }
 
     fn read_values_at(
@@ -997,5 +1101,95 @@ mod tests {
         assert_eq!(relists.get(), 1);
         list.refresh_with(devices(&["hwmon0", "hwmon1"]), relist);
         assert_eq!(relists.get(), 2);
+    }
+
+    fn gpu_sensor(source: SensorSource) -> SensorInfo {
+        SensorInfo {
+            source,
+            sensor_name: None,
+            display_name: None,
+            divider: 1,
+            unit: lianli_shared::sensors::Unit::PERCENT,
+            current_value: Some(50.0),
+        }
+    }
+
+    #[test]
+    fn an_nvidia_gpu_added_after_preparation_is_listed_off_the_worker_and_picked_first() {
+        use lianli_shared::sensors::NvidiaMetric;
+        let nvidia = |metric| {
+            gpu_sensor(SensorSource::NvidiaGpu {
+                gpu_index: 0,
+                metric,
+            })
+        };
+        // The AMD GPU stands for a sensor found by listing hwmon and DRM again.
+        let mut list = SensorList::new(&[gpu_sensor(SensorSource::AmdGpuUsage { card_index: 1 })]);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        let mut receiver = Some(receiver);
+        let starts = std::cell::Cell::new(0);
+        let mut start = || {
+            starts.set(starts.get() + 1);
+            receiver.take()
+        };
+        let prepared = Instant::now();
+        let at = |seconds| prepared + Duration::from_secs(seconds);
+
+        assert!(!list.refresh_nvidia(at(2), || false, &mut start));
+        assert_eq!(starts.get(), 0);
+        assert!(list.refresh_nvidia(at(4), || true, &mut start));
+        assert!(list.refresh_nvidia(at(6), || true, &mut start));
+        assert_eq!(starts.get(), 1);
+
+        sender
+            .send(vec![
+                nvidia(NvidiaMetric::Usage),
+                nvidia(NvidiaMetric::ClockCore),
+            ])
+            .unwrap();
+        assert!(!list.refresh_nvidia(at(8), || true, &mut start));
+        let pick = |category| SensorLookup::Category(category).resolve(&list.sensors);
+        let usage = pick(SensorCategory::GpuUsage);
+        assert!(
+            matches!(
+                usage,
+                Some(ResolvedSensor::NvidiaGpu {
+                    index: 0,
+                    metric: NvidiaMetric::Usage
+                })
+            ),
+            "{usage:?}"
+        );
+        assert!(matches!(
+            pick(SensorCategory::GpuClockCore),
+            Some(ResolvedSensor::NvidiaGpu {
+                metric: NvidiaMetric::ClockCore,
+                ..
+            })
+        ));
+        assert!(!list.refresh_nvidia(at(100), || true, &mut start));
+        assert_eq!(starts.get(), 1);
+    }
+
+    #[test]
+    fn nvidia_listings_that_find_no_gpu_wait_twice_as_long_each_time() {
+        let mut list = SensorList::new(&[]);
+        let starts = std::cell::Cell::new(0);
+        let start = || {
+            starts.set(starts.get() + 1);
+            let (sender, receiver) = mpsc::sync_channel(1);
+            sender.send(Vec::new()).unwrap();
+            Some(receiver)
+        };
+        let prepared = Instant::now();
+        let mut started_at = Vec::new();
+        for second in 0..=200 {
+            let before = starts.get();
+            list.refresh_nvidia(prepared + Duration::from_secs(second), || true, start);
+            if starts.get() > before {
+                started_at.push(second);
+            }
+        }
+        assert_eq!(started_at, [0, 2, 6, 14, 30, 62, 126, 190]);
     }
 }
