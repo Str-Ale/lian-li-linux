@@ -37,6 +37,8 @@ function hasAutomaticSensor(metric: string): boolean {
   return category !== null && (foundCategories.value?.has(category) ?? true);
 }
 
+const MISSING_SENSOR = "missing";
+
 const sensorOptions = computed(() => [
   { label: t("lcd.theme3d.automatic"), value: "" },
   ...enumerateSensorsAsOptions(config.sensors, false),
@@ -83,8 +85,21 @@ function onMetric(index: number, value: string) {
   config.markDirty();
 }
 
-function sensorValue(index: number): string {
-  return optionForConfig(config.sensors, props.entry.theme3d?.slots[index]?.source);
+const sensorValues = computed(() =>
+  (summary.value?.slots ?? []).map((_, index) => {
+    const source = props.entry.theme3d?.slots[index]?.source;
+    if (!source) return "";
+    return optionForConfig(config.sensors, source) || MISSING_SENSOR;
+  }),
+);
+
+function sensorMissing(index: number): boolean {
+  return sensorValues.value[index] === MISSING_SENSOR;
+}
+
+function sensorOptionsFor(index: number) {
+  if (!sensorMissing(index)) return sensorOptions.value;
+  return [{ label: t("lcd.theme3d.sensorMissing"), value: MISSING_SENSOR }, ...sensorOptions.value];
 }
 
 function needsSensorPick(index: number): boolean {
@@ -92,6 +107,7 @@ function needsSensorPick(index: number): boolean {
 }
 
 function onSensor(index: number, value: string) {
+  if (value === MISSING_SENSOR) return;
   slotConfig(index).source = decodeOption(value);
   config.markDirty();
 }
@@ -125,10 +141,11 @@ function onBarMax(index: number, value: number | null) {
           <SensorSelect
             size="small"
             filterable
-            :value="sensorValue(index)"
-            :options="sensorOptions"
+            :value="sensorValues[index]"
+            :options="sensorOptionsFor(index)"
             @update:value="(v: string) => onSensor(index, v)"
           />
+          <p v-if="sensorMissing(index)" class="muted hint">{{ t("lcd.theme3d.sensorMissingHint") }}</p>
           <p v-if="needsSensorPick(index)" class="muted hint">{{ t("lcd.theme3d.noAutomaticSensor") }}</p>
         </div>
         <div v-if="showsBarMax(index)" class="field">

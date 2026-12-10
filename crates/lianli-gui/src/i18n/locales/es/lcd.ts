@@ -28,6 +28,8 @@ const messages: typeof en = {
     sensor: "Sensor",
     automatic: "Automático",
     noAutomaticSensor: "Elige un sensor; este valor no tiene uno automático.",
+    sensorMissing: "Sensor no disponible",
+    sensorMissingHint: "El sensor elegido no está disponible en este equipo. Elige otro sensor o selecciona Automático.",
     barMaxReset: "Restablecer",
     barMax: "Máximo de la barra",
   },
