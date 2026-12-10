@@ -43,11 +43,15 @@ const sensorOptions = computed(() => [
 ]);
 
 function selectTheme(theme: Theme3dSummary) {
+  const sameTheme = theme.id === selectedTheme.value;
+  if (sameTheme && props.entry.path === theme.video_mp4) return;
   props.entry.path = theme.video_mp4;
-  props.entry.theme3d = {
-    theme: theme.id,
-    slots: theme.slots.map(() => ({ metric: null, source: null, bar_max: null })),
-  };
+  if (!sameTheme) {
+    props.entry.theme3d = {
+      theme: theme.id,
+      slots: theme.slots.map(() => ({ metric: null, source: null, bar_max: null })),
+    };
+  }
   config.markDirty();
 }
 
