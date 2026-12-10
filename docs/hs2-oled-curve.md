@@ -41,9 +41,9 @@ The packages listed in the README install upstream code without these features. 
    git clone --recurse-submodules https://github.com/Str-Ale/lian-li-linux.git && cd lian-li-linux
    ```
 
-2. Remove the upstream package, so that a package update cannot replace the fork's binaries. Removing it can stop the running daemon, as Fedora's package does with the system service. Fans and pump then keep their last speed until the fork's daemon runs, so go on with the next steps right away.
+2. Remove the upstream package, so that a package update cannot replace the fork's binaries. Removing it can stop the running daemon; Fedora's package, for example, stops and disables the system service. Until the fork's daemon runs, wired fans and pumps keep the last speed they were set to, wireless fans can fall back to their hardware default speed, and the [cooling fail-safe](../README.md#cooling-safety) does not run, so go on with the next steps right away.
 3. Run that guide's steps 4-6: udev rules, binaries and service units, desktop entry.
-4. If a daemon is still running, restart it so that it uses the fork's binary: `systemctl --user restart lianli-daemon` for the user service, or `sudo systemctl restart lianli-daemon-system` for the system service. If none is running, enable one as that guide's step 5 says. For desktop mode, also restart the session helper with `systemctl --user restart lianli-session`. If the GUI is open or in the tray, quit it and open it again.
+4. Restart the service you used before, even if the removal stopped it, so that it runs the fork's binary. For the user service, run `systemctl --user restart lianli-daemon`. For the system service, run `sudo systemctl enable lianli-daemon-system`, because Fedora's package disables it on removal, and then `sudo systemctl restart lianli-daemon-system`. If no service was set up before, enable one as that guide's step 5 says. For desktop mode, also restart the session helper with `systemctl --user restart lianli-session`. If the GUI is open or in the tray, quit it and open it again.
 5. Install the two helper tools from the repository root. They are not part of the Cargo build:
 
    ```bash
