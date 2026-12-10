@@ -95,7 +95,7 @@ impl HyprlandCapture {
     }
 
     fn configure(&mut self) -> Result<()> {
-        let state = &self.state;
+        let state = &mut self.state;
         let qh = self.queue.handle();
         let manager = state
             .manager
@@ -108,7 +108,7 @@ impl HyprlandCapture {
         );
         let head = state
             .heads
-            .values()
+            .values_mut()
             .find(|head| head.name == state.target_name)
             .context("Owned output-management head disappeared")?;
         // Hyprland accepts partial configurations but ignores serial validation.
@@ -121,12 +121,22 @@ impl HyprlandCapture {
         );
         // A Wayland position override would take precedence over later Hyprland rules.
         target.set_scale(1.0);
-        // Keep the transform Hyprland gave the output (e.g. from a monitor rule).
-        // Screencopy still returns frames in the panel's native mode
-        // orientation, so a rotated desktop needs no other changes.
-        target.set_transform(head.transform);
+        // Keep a monitor-rule rotation; captured frames are rotated back to the panel's orientation.
+        let transform = supported_transform(head.transform);
+        if transform != head.transform {
+            tracing::warn!(
+                "Desktop capture cannot undo transform {} ({:?}) on Hyprland output {}; streaming it unrotated",
+                u32::from(head.transform),
+                head.transform,
+                state.target_name
+            );
+            // Hyprland applies a transform-only change without reporting it,
+            // and copy() derives the rotation from this value.
+            head.transform = transform;
+        }
+        target.set_transform(transform);
         config.apply();
-        self.state.configuration = Some(config);
+        state.configuration = Some(config);
         Ok(())
     }
 }
@@ -577,6 +587,14 @@ impl Rotation {
 
     fn swaps_axes(self) -> bool {
         matches!(self, Self::Ccw90 | Self::Cw90)
+    }
+}
+
+fn supported_transform(transform: wl_output::Transform) -> wl_output::Transform {
+    if Rotation::from_transform(transform).is_ok() {
+        transform
+    } else {
+        wl_output::Transform::Normal
     }
 }
 
@@ -1078,6 +1096,23 @@ mod tests {
                 state.pending_damage,
                 crate::frame::FrameDamage::Rectangle(expected)
             );
+        }
+    }
+
+    #[test]
+    fn keeps_plain_rotations_and_replaces_flipped_transforms_with_normal() {
+        use wl_output::Transform;
+        for (current, requested) in [
+            (Transform::Normal, Transform::Normal),
+            (Transform::_90, Transform::_90),
+            (Transform::_180, Transform::_180),
+            (Transform::_270, Transform::_270),
+            (Transform::Flipped, Transform::Normal),
+            (Transform::Flipped90, Transform::Normal),
+            (Transform::Flipped180, Transform::Normal),
+            (Transform::Flipped270, Transform::Normal),
+        ] {
+            assert_eq!(supported_transform(current), requested, "{current:?}");
         }
     }
 }
