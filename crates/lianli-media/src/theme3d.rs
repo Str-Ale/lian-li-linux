@@ -400,26 +400,23 @@ mod tests {
         ),
     ];
 
-    fn data_dir(var: &str, default: Option<PathBuf>) -> Option<PathBuf> {
-        let Some(dir) = std::env::var_os(var).map(PathBuf::from).or(default) else {
-            eprintln!("skipping: set {var}");
-            return None;
-        };
-        if dir.is_dir() {
-            return Some(dir);
-        }
-        eprintln!("skipping: {} is missing (set {var})", dir.display());
-        None
+    const MANIFEST: &str = r#"{"version":1,"id":"t","name":"t","fps":25.0,"video":"video.h264",
+      "video_mp4":"video.mp4","preview":"preview.jpg","labels":[],"units":[],"slots":[]}"#;
+
+    fn data_dir(var: &str) -> PathBuf {
+        let dir = std::env::var_os(var)
+            .map(PathBuf::from)
+            .unwrap_or_else(|| panic!("set {var}"));
+        assert!(dir.is_dir(), "{} is missing (set {var})", dir.display());
+        dir
     }
 
-    fn themes_dir() -> Option<PathBuf> {
-        let default = std::env::var_os("HOME")
-            .map(|home| PathBuf::from(home).join(".config/lianli/3d-themes"));
-        data_dir("HS2_3D_THEMES_DIR", default)
+    fn themes_dir() -> PathBuf {
+        data_dir("HS2_3D_THEMES_DIR")
     }
 
-    fn captures_dir() -> Option<PathBuf> {
-        data_dir("HS2_CAPTURES_DIR", None)
+    fn captures_dir() -> PathBuf {
+        data_dir("HS2_CAPTURES_DIR")
     }
 
     fn render(asset: &Theme3dAsset, values: &[Option<f32>]) -> image::RgbaImage {
@@ -487,16 +484,16 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "set HS2_3D_THEMES_DIR to an imported theme library and HS2_CAPTURES_DIR to the L-Connect captures"]
     fn overlay_matches_lconnect_goldens() {
-        let (Some(themes), Some(captures)) = (themes_dir(), captures_dir()) else {
-            return;
-        };
+        let (themes, captures) = (themes_dir(), captures_dir());
         for (file, theme, value) in GOLDENS {
             let golden_path = captures.join(file);
-            if !golden_path.is_file() {
-                eprintln!("skipping {theme}: {} is missing", golden_path.display());
-                continue;
-            }
+            assert!(
+                golden_path.is_file(),
+                "{} is missing",
+                golden_path.display()
+            );
             let asset =
                 Theme3dAsset::load(&themes.join(theme).join("theme.json"), None, &[]).unwrap();
             let rendered = render(&asset, &[Some(*value)]);
@@ -521,9 +518,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "set HS2_3D_THEMES_DIR to an imported theme library"]
     fn missing_value_draws_label_and_unit_only() {
-        let Some(themes) = themes_dir() else { return };
-        let theme = themes.join("3D9tech");
+        let theme = themes_dir().join("3D9tech");
         let manifest = lianli_shared::theme3d::load_manifest(&theme.join("theme.json")).unwrap();
         let slot = &manifest.slots[0];
         let asset = Theme3dAsset::load(&theme.join("theme.json"), None, &[]).unwrap();
@@ -550,9 +547,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "set HS2_3D_THEMES_DIR to an imported theme library"]
     fn long_values_stay_on_canvas() {
-        let Some(themes) = themes_dir() else { return };
-        let theme = themes.join("3D9tech");
+        let theme = themes_dir().join("3D9tech");
         let settings = Theme3dSettings {
             slots: vec![Theme3dSlotConfig {
                 metric: Some("CPUFAN".into()),
@@ -577,21 +574,16 @@ mod tests {
 
     #[test]
     fn load_reports_missing_video() {
-        let Some(themes) = themes_dir() else { return };
         let dir = tempfile::tempdir().unwrap();
-        std::fs::copy(
-            themes.join("3D9tech/theme.json"),
-            dir.path().join("theme.json"),
-        )
-        .unwrap();
+        std::fs::write(dir.path().join("theme.json"), MANIFEST).unwrap();
         let error = Theme3dAsset::load(&dir.path().join("theme.json"), None, &[]).unwrap_err();
         assert!(error.to_string().contains("video.h264"), "{error}");
     }
 
     #[test]
+    #[ignore = "set HS2_3D_THEMES_DIR to an imported theme library"]
     fn non_finite_readings_count_as_missing() {
-        let Some(themes) = themes_dir() else { return };
-        let theme_json = themes.join("3D9tech/theme.json");
+        let theme_json = themes_dir().join("3D9tech/theme.json");
         let reading = |value: f32| {
             let settings = Theme3dSettings {
                 slots: vec![Theme3dSlotConfig {
@@ -611,8 +603,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "set HS2_3D_THEMES_DIR to an imported theme library"]
     fn only_themes_with_slots_have_an_overlay() {
-        let Some(themes) = themes_dir() else { return };
+        let themes = themes_dir();
         let load =
             |id: &str| Theme3dAsset::load(&themes.join(id).join("theme.json"), None, &[]).unwrap();
         assert!(!load("3D13").has_overlay());
@@ -620,9 +613,9 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "set HS2_3D_THEMES_DIR to an imported theme library"]
     fn bar_fill_tracks_value() {
-        let Some(themes) = themes_dir() else { return };
-        let theme = themes.join("3D12robotic");
+        let theme = themes_dir().join("3D12robotic");
         let manifest = lianli_shared::theme3d::load_manifest(&theme.join("theme.json")).unwrap();
         let bar = manifest.slots[0].bar.clone().unwrap();
         let [x, y, w, h] = bar.rect;
