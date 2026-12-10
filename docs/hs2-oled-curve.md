@@ -11,7 +11,8 @@ Upstream already supports this AIO's LCD, RGB and pump. Everything outside these
 > **Note:** These features are experimental.
 >
 > - The protocols were reverse-engineered from USB captures of L-Connect 3, so behavior can differ between firmware revisions.
-> - The code was written and reviewed by an AI coding agent and tested by the fork's owner on a single unit. It has unit tests, but most hardware checks are still pending.
+> - The code was written and reviewed by an AI coding agent. The fork's owner tested an earlier build on a single unit; [Status](#status) shows what was checked.
+> - The fixes since then have unit tests but have not run on hardware. They cover the [motor position tracking](#how-the-daemon-tracks-a-move) and `hs2-motor`'s wait and exit status; the 3D theme config entry, library lookup, managed copies, handling of pre-release entries, sensor retry, overlay recovery and editor; and the fallback for flipped Hyprland transforms. The motor commands, step counts and calibration sequence are unchanged from the tested build.
 >
 > Read the [disclaimer](../DISCLAIMER.md) first. Neither sgtaziz nor Lian Li endorses this fork, so [report problems](#reporting-problems) with these features to the fork, not upstream.
 
@@ -19,10 +20,10 @@ Upstream already supports this AIO's LCD, RGB and pump. Everything outside these
 
 | Feature | What it does | Hardware check | Provisional |
 |---|---|---|---|
-| 3D themes | Imports L-Connect 3D themes and plays them with live sensor values | One unit: 3D9tech showing CPU load looked correct | Number formatting, choice of 3- or 4-digit sprites, 4-digit spacing, HideShowFrames (`0x68`) layout |
+| 3D themes | Imports L-Connect 3D themes and plays them with live sensor values | Earlier build, one unit: 3D9tech showing CPU load looked correct | Number formatting, choice of 3- or 4-digit sprites, 4-digit spacing, HideShowFrames (`0x68`) layout |
 | 3D video background | Uses a theme's video as a template background | Not confirmed | - |
-| Screen motors | Calibration and absolute tilt and height through `hs2-motor` or IPC; relative moves in `hs2-motor` | One unit, after calibration. The travel time estimates are not confirmed | Travel rates, especially for tilt |
-| Hyprland rotation | Keeps the monitor rule's transform (0-3) in desktop mode, and streams flipped transforms (4-7) unrotated | One unit with a plain rotation. The flipped fallback is not confirmed | - |
+| Screen motors | Calibration and absolute tilt and height through `hs2-motor` or IPC; relative moves in `hs2-motor` | Earlier build, one unit: the motors moved as expected after calibration. The travel time estimates are not confirmed | Travel rates, especially for tilt |
+| Hyprland rotation | Keeps the monitor rule's transform (0-3) in desktop mode, and streams flipped transforms (4-7) unrotated | Earlier build, one unit: a plain rotation worked. The flipped fallback is not confirmed | - |
 
 For all three features:
 

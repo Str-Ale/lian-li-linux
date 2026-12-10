@@ -1,6 +1,6 @@
 # Disclaimer
 
-This fork of [Lian Li Linux](https://github.com/sgtaziz/lian-li-linux) adds experimental 3D themes, screen motor control and Hyprland desktop-mode rotation for the HydroShift II OLED Curve AIO. They were tested on one unit; most hardware checks are pending. It is meant for personal use on hardware you own. **Use it at your own risk.**
+This fork of [Lian Li Linux](https://github.com/sgtaziz/lian-li-linux) adds experimental 3D themes, screen motor control and Hyprland desktop-mode rotation for the HydroShift II OLED Curve AIO. An earlier build of them was tested on one unit; the fixes since then have unit tests but have not run on hardware. The fork is meant for personal use on hardware you own. **Use it at your own risk.**
 
 ## No warranty or liability
 
