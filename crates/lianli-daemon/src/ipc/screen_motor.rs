@@ -1,5 +1,5 @@
-//! HydroShift II OLED Curve motorised screen (local patch):
-//! `GetScreenPosition`, `SetScreenPosition`, `CalibrateScreenPosition`.
+//! HydroShift II OLED Curve screen motor IPC handlers: `GetScreenPosition`,
+//! `SetScreenPosition`, `CalibrateScreenPosition`.
 //!
 //! The protocol was captured from L-Connect 3. Motor 1 tilts the screen
 //! (direction 1 goes towards the minimum, 270 steps = 45°). Motor 2 lifts it

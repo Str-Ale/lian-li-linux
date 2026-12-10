@@ -110,8 +110,8 @@ pub enum IpcRequest {
         device_id: String,
         enabled: bool,
     },
-    /// HydroShift II OLED Curve motorised screen (local patch): the tracked
-    /// tilt/height position. `device_id` may be omitted when there is one.
+    /// Get the tracked tilt and height of the HydroShift II OLED Curve's
+    /// motorised screen. `device_id` may be omitted when there is one.
     GetScreenPosition {
         #[serde(default)]
         device_id: Option<String>,
