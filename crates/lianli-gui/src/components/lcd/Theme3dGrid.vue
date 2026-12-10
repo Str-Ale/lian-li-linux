@@ -49,7 +49,7 @@ onMounted(() => {
 }
 .theme-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(90px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(160px, 1fr));
   gap: 10px;
 }
 .theme-tile {
@@ -69,7 +69,7 @@ onMounted(() => {
 }
 .theme-tile img {
   width: 100%;
-  aspect-ratio: 1080 / 2288;
+  aspect-ratio: 2288 / 1080;
   object-fit: cover;
   border-radius: 4px;
   background: #000;

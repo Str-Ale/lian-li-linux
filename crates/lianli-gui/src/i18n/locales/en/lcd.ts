@@ -17,6 +17,7 @@ export default {
     shows: "Shows",
     sensor: "Sensor",
     automatic: "Automatic",
+    noAutomaticSensor: "Pick a sensor; there's no automatic one for this value.",
     barMaxReset: "Reset to default",
     barMax: "Bar max",
   },

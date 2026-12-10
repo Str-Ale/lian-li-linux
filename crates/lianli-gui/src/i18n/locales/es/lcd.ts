@@ -19,6 +19,7 @@ const messages: typeof en = {
     shows: "Muestra",
     sensor: "Sensor",
     automatic: "Automático",
+    noAutomaticSensor: "Elige un sensor; este valor no tiene uno automático.",
     barMaxReset: "Restablecer",
     barMax: "Máximo de la barra",
   },

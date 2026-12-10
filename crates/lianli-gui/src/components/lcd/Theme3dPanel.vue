@@ -5,7 +5,7 @@ import { useTranslate } from "@/i18n";
 import { useConfigStore } from "@/stores/config";
 import { useTheme3dStore } from "@/stores/theme3d";
 import { enumerateSensorsAsOptions, optionForConfig, decodeOption } from "@/stores/sensorOptions";
-import { barMaxSuffix } from "@/utils/theme3dMetrics";
+import { barMaxSuffix, hasAutomaticSensor } from "@/utils/theme3dMetrics";
 import NumberField from "@/components/common/NumberField.vue";
 import SensorSelect from "@/components/common/SensorSelect.vue";
 import Theme3dGrid from "@/components/lcd/Theme3dGrid.vue";
@@ -54,12 +54,17 @@ const metricOptions = computed(() => (summary.value?.labels ?? []).map((label) =
 function onMetric(index: number, value: string) {
   const slot = slotConfig(index);
   slot.metric = value;
+  slot.source = null;
   slot.bar_max = null;
   config.markDirty();
 }
 
 function sensorValue(index: number): string {
   return optionForConfig(config.sensors, props.entry.theme3d?.slots[index]?.source);
+}
+
+function needsSensorPick(index: number): boolean {
+  return !props.entry.theme3d?.slots[index]?.source && !hasAutomaticSensor(metricOf(index));
 }
 
 function onSensor(index: number, value: string) {
@@ -97,6 +102,7 @@ function onBarMax(index: number, value: number | null) {
             :options="sensorOptions"
             @update:value="(v: string) => onSensor(index, v)"
           />
+          <p v-if="needsSensorPick(index)" class="muted hint">{{ t("lcd.theme3d.noAutomaticSensor") }}</p>
         </div>
         <div v-if="showsBarMax(index)" class="field">
           <label class="muted">{{ t("lcd.theme3d.barMax") }}</label>
@@ -147,5 +153,9 @@ function onBarMax(index: number, value: number | null) {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+.hint {
+  margin: 0;
+  font-size: 12px;
 }
 </style>
