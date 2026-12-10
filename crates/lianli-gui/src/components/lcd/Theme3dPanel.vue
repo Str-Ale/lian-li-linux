@@ -67,7 +67,7 @@ function onSensor(index: number, value: string) {
   config.markDirty();
 }
 
-function onBarMax(index: number, value: number) {
+function onBarMax(index: number, value: number | null) {
   slotConfig(index).bar_max = value;
   config.markDirty();
 }
@@ -109,6 +109,14 @@ function onBarMax(index: number, value: number) {
             :precision="2"
             @update:model-value="(v) => onBarMax(index, v)"
           />
+          <n-button
+            v-if="entry.theme3d?.slots[index]?.bar_max != null"
+            size="tiny"
+            quaternary
+            @click="onBarMax(index, null)"
+          >
+            {{ t("lcd.theme3d.barMaxReset") }}
+          </n-button>
         </div>
       </div>
     </div>

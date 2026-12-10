@@ -17,6 +17,7 @@ export default {
     shows: "Shows",
     sensor: "Sensor",
     automatic: "Automatic",
+    barMaxReset: "Reset to default",
     barMax: "Bar max",
   },
   page: {

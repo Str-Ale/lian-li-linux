@@ -19,6 +19,7 @@ const messages: typeof en = {
     shows: "显示",
     sensor: "传感器",
     automatic: "自动",
+    barMaxReset: "恢复默认",
     barMax: "进度条最大值",
   },
   page: {

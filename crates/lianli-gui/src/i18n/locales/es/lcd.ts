@@ -19,6 +19,7 @@ const messages: typeof en = {
     shows: "Muestra",
     sensor: "Sensor",
     automatic: "Automático",
+    barMaxReset: "Restablecer",
     barMax: "Máximo de la barra",
   },
   page: {

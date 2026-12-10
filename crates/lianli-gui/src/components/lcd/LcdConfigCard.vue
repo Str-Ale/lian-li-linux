@@ -110,6 +110,10 @@ function onMediaType(v: MediaType) {
   if ((pathKind === "image" || pathKind === "video" || pathKind === "gif") && props.entry.path && !matchesMediaFile(props.entry.path, pathKind)) {
     props.entry.path = null;
   }
+  if (v === "theme3d" || props.entry.type === "theme3d") {
+    props.entry.path = null;
+    props.entry.theme3d = null;
+  }
   props.entry.type = v;
   if (v === "sensor") ensureSensor();
   config.markDirty();
