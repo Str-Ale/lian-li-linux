@@ -2,15 +2,24 @@ use crate::common::MediaError;
 use crate::custom::helpers::{fast_overlay, resolve_sensor_source};
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ExtendedColorType, ImageEncoder, Rgba, RgbaImage};
+use lianli_shared::media::SensorSourceConfig;
+use lianli_shared::sensors::enumerate::{gpu, hwmon, net_disk};
 use lianli_shared::sensors::{
-    pick_source_for_category, read_sensor_value, ResolvedSensor, SensorInfo,
+    pick_source_for_category, read_sensor_value, ResolvedSensor, SensorCategory, SensorInfo,
+    SensorSource,
 };
 use lianli_shared::theme3d::{
     load_manifest, metric_category, metric_unit, Theme3dBar, Theme3dManifest, Theme3dSettings,
     Theme3dSlotConfig, Theme3dSlotLayout, Theme3dUnit,
 };
+use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use tracing::debug;
 
+const SENSOR_RETRY: Duration = Duration::from_secs(2);
 const CANVAS_WIDTH: u32 = 1080;
 const CANVAS_HEIGHT: u32 = 2288;
 /// L-Connect advances each digit by its sprite length minus this many pixels,
@@ -185,12 +194,145 @@ fn fill_bar(canvas: &mut RgbaImage, bar: &Theme3dBar, fraction: f32) {
     }
 }
 
+/// What a slot reads: the sensor picked for it, or the category Automatic picks from.
+enum SensorLookup {
+    Source(SensorSourceConfig),
+    Category(SensorCategory),
+}
+
+impl SensorLookup {
+    fn for_slot(config: Option<&Theme3dSlotConfig>, metric: &str) -> Option<Self> {
+        match config.and_then(|config| config.source.clone()) {
+            Some(source) => Some(Self::Source(source)),
+            None => metric_category(metric).map(Self::Category),
+        }
+    }
+
+    fn resolve(&self, sensors: &[SensorInfo]) -> Option<ResolvedSensor> {
+        match self {
+            Self::Source(source) => resolve_sensor_source(source, sensors),
+            Self::Category(category) => {
+                resolve_sensor_source(&pick_source_for_category(*category, sensors)?, sensors)
+            }
+        }
+    }
+}
+
+/// A sensor missing when the theme is prepared, such as the network before its
+/// default route exists, is looked up again every SENSOR_RETRY until found.
+struct SlotSensor {
+    lookup: Option<SensorLookup>,
+    resolved: Option<ResolvedSensor>,
+    retry_at: Option<Instant>,
+}
+
+impl SlotSensor {
+    fn new(lookup: Option<SensorLookup>, sensors: &[SensorInfo], now: Instant) -> Self {
+        let resolved = lookup.as_ref().and_then(|lookup| lookup.resolve(sensors));
+        let retry_at = (lookup.is_some() && resolved.is_none()).then(|| now + SENSOR_RETRY);
+        Self {
+            lookup,
+            resolved,
+            retry_at,
+        }
+    }
+
+    fn current(
+        &mut self,
+        now: Instant,
+        resolve: impl FnOnce(&SensorLookup) -> Option<ResolvedSensor>,
+    ) -> Option<ResolvedSensor> {
+        if let (Some(lookup), Some(retry_at)) = (&self.lookup, self.retry_at) {
+            if now >= retry_at {
+                self.resolved = resolve(lookup);
+                self.retry_at = self.resolved.is_none().then(|| now + SENSOR_RETRY);
+            }
+        }
+        self.resolved.clone()
+    }
+}
+
+/// The sensors that Automatic picks and sensor dividers come from.
+struct SensorList {
+    sensors: Vec<SensorInfo>,
+    devices: Option<Vec<Vec<OsString>>>,
+}
+
+impl SensorList {
+    fn new(sensors: &[SensorInfo]) -> Self {
+        Self {
+            sensors: sensors.to_vec(),
+            devices: None,
+        }
+    }
+
+    fn resolve(&mut self, lookup: &SensorLookup) -> Option<ResolvedSensor> {
+        if matches!(lookup, SensorLookup::Category(_)) {
+            self.refresh_with(sensor_devices(), relist);
+        }
+        lookup.resolve(&self.sensors)
+    }
+
+    /// The list from preparation lacks drivers and network interfaces added
+    /// since. Listing again only when those change keeps a sensor this machine
+    /// lacks from reading every hwmon input on each retry.
+    fn refresh_with(
+        &mut self,
+        devices: Vec<Vec<OsString>>,
+        relist: impl FnOnce(&[SensorInfo]) -> Vec<SensorInfo>,
+    ) {
+        if self.devices.as_ref() != Some(&devices) {
+            self.sensors = relist(&self.sensors);
+            self.devices = Some(devices);
+        }
+    }
+}
+
+/// A late amdgpu adds a hwmon device too, which covers its GPU usage sensor.
+fn sensor_devices() -> Vec<Vec<OsString>> {
+    ["/sys/class/hwmon", "/sys/class/net"]
+        .into_iter()
+        .map(|dir| {
+            let mut names: Vec<OsString> = std::fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|entry| entry.file_name())
+                .collect();
+            names.sort_unstable();
+            names
+        })
+        .collect()
+}
+
+/// Lists hwmon, AMD GPU and network sensors again and keeps the rest from
+/// preparation: listing NVIDIA GPUs runs nvidia-smi, and AMD GPU names come
+/// from lspci but only label sensors.
+fn relist(previous: &[SensorInfo]) -> Vec<SensorInfo> {
+    let mut sensors: Vec<SensorInfo> = previous
+        .iter()
+        .filter(|sensor| {
+            !matches!(
+                sensor.source,
+                SensorSource::Hwmon { .. }
+                    | SensorSource::AmdGpuUsage { .. }
+                    | SensorSource::NetworkRate { .. }
+            )
+        })
+        .cloned()
+        .collect();
+    let gpu_names = HashMap::new();
+    sensors.extend(hwmon::walk_hwmon(&gpu_names));
+    gpu::enumerate_amd(&gpu_names, &mut sensors);
+    net_disk::enumerate_network(&mut sensors);
+    sensors
+}
+
 struct Slot {
     metric: String,
     unit: Theme3dUnit,
     layout: Theme3dSlotLayout,
     bar_max: Option<f32>,
-    sensor: Option<ResolvedSensor>,
     label: RgbaImage,
     units: Vec<(&'static str, RgbaImage)>,
 }
@@ -201,7 +343,6 @@ impl Slot {
         layout: &Theme3dSlotLayout,
         config: Option<&Theme3dSlotConfig>,
         sprites: &Path,
-        all_sensors: &[SensorInfo],
     ) -> Result<Self, MediaError> {
         let metric = config
             .and_then(|config| config.metric.as_deref())
@@ -212,11 +353,6 @@ impl Slot {
         let unit = metric_unit(&metric).ok_or_else(|| {
             MediaError::InvalidConfig(format!("3D theme metric '{metric}' is not supported"))
         })?;
-        let source = config.and_then(|config| config.source.clone()).or_else(|| {
-            metric_category(&metric)
-                .and_then(|category| pick_source_for_category(category, all_sensors))
-        });
-        let sensor = source.and_then(|source| resolve_sensor_source(&source, all_sensors));
         let label = load_sprite(&sprites.join("label").join(format!("{metric}.png")))?;
         let units = unit_sprite_keys(unit)
             .into_iter()
@@ -230,7 +366,6 @@ impl Slot {
             unit,
             layout: layout.clone(),
             bar_max: config.and_then(|config| config.bar_max),
-            sensor,
             label,
             units,
         })
@@ -262,6 +397,12 @@ pub struct Theme3dAsset {
     hide_ranges: Vec<[u32; 2]>,
     slots: Vec<Slot>,
     digits: Option<DigitSprites>,
+    sensors: Mutex<Sensors>,
+}
+
+struct Sensors {
+    list: SensorList,
+    slots: Vec<SlotSensor>,
 }
 
 impl std::fmt::Debug for Theme3dAsset {
@@ -306,15 +447,20 @@ impl Theme3dAsset {
             )));
         }
         let sprites = dir.join("sprites");
-        let slots = manifest
+        let now = Instant::now();
+        let (slots, slot_sensors): (Vec<Slot>, Vec<SlotSensor>) = manifest
             .slots
             .iter()
             .enumerate()
             .map(|(index, layout)| {
                 let config = settings.and_then(|settings| settings.slots.get(index));
-                Slot::load(&manifest, layout, config, &sprites, all_sensors)
+                let slot = Slot::load(&manifest, layout, config, &sprites)?;
+                let lookup = SensorLookup::for_slot(config, &slot.metric);
+                Ok((slot, SlotSensor::new(lookup, all_sensors, now)))
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, MediaError>>()?
+            .into_iter()
+            .unzip();
         let digits = if slots.is_empty() {
             None
         } else {
@@ -327,6 +473,10 @@ impl Theme3dAsset {
             hide_ranges: manifest.hide_ranges,
             slots,
             digits,
+            sensors: Mutex::new(Sensors {
+                list: SensorList::new(all_sensors),
+                slots: slot_sensors,
+            }),
         })
     }
 
@@ -347,10 +497,38 @@ impl Theme3dAsset {
     }
 
     pub fn read_values(&self) -> Vec<Option<f32>> {
-        self.slots
+        self.read_values_at(Instant::now(), SensorList::resolve)
+    }
+
+    fn read_values_at(
+        &self,
+        now: Instant,
+        mut resolve: impl FnMut(&mut SensorList, &SensorLookup) -> Option<ResolvedSensor>,
+    ) -> Vec<Option<f32>> {
+        // Released before reading, because a command sensor runs a process.
+        let resolved: Vec<Option<ResolvedSensor>> = {
+            let mut sensors = self.sensors.lock();
+            let Sensors { list, slots } = &mut *sensors;
+            self.slots
+                .iter()
+                .zip(slots.iter_mut())
+                .map(|(slot, sensor)| {
+                    let retrying = sensor.retry_at.is_some();
+                    let current = sensor.current(now, |lookup| resolve(list, lookup));
+                    if retrying && current.is_some() {
+                        debug!(
+                            "3D theme '{}' found the sensor for {}",
+                            self.id, slot.metric
+                        );
+                    }
+                    current
+                })
+                .collect()
+        };
+        resolved
             .iter()
-            .map(|slot| {
-                slot.sensor
+            .map(|sensor| {
+                sensor
                     .as_ref()
                     .and_then(|sensor| read_sensor_value(sensor).ok())
                     .filter(|value| value.is_finite())
@@ -707,5 +885,113 @@ mod tests {
             [bottom[0], bottom[1], bottom[2], bottom[3]],
             [bar.to[0], bar.to[1], bar.to[2], 255]
         );
+    }
+
+    fn asset_with_lookups(lookups: Vec<Option<SensorLookup>>, prepared: Instant) -> Theme3dAsset {
+        let layout: Theme3dSlotLayout = serde_json::from_value(serde_json::json!({
+            "metric": "CPUTEMP", "label_center": [0, 0], "value_center": [0, 0], "unit_center": [0, 0]
+        }))
+        .unwrap();
+        let slots = lookups
+            .iter()
+            .map(|_| Slot {
+                metric: layout.metric.clone(),
+                unit: Theme3dUnit::Celsius,
+                layout: layout.clone(),
+                bar_max: None,
+                label: RgbaImage::new(1, 1),
+                units: Vec::new(),
+            })
+            .collect();
+        let slot_sensors = lookups
+            .into_iter()
+            .map(|lookup| SlotSensor::new(lookup, &[], prepared))
+            .collect();
+        Theme3dAsset {
+            id: "t".into(),
+            video: PathBuf::new(),
+            fps: 25.0,
+            hide_ranges: Vec::new(),
+            slots,
+            digits: None,
+            sensors: Mutex::new(Sensors {
+                list: SensorList::new(&[]),
+                slots: slot_sensors,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_sensor_missing_at_preparation_is_looked_up_again_every_two_seconds() {
+        let prepared = Instant::now();
+        // An empty sensor list has no CPU temperature; the second slot has nothing to look up.
+        let asset = asset_with_lookups(
+            vec![Some(SensorLookup::Category(SensorCategory::CpuTemp)), None],
+            prepared,
+        );
+        let attempts = std::cell::Cell::new(0);
+        let read = |millis: u64, available: bool| {
+            asset.read_values_at(prepared + Duration::from_millis(millis), |_, lookup| {
+                assert!(matches!(
+                    lookup,
+                    SensorLookup::Category(SensorCategory::CpuTemp)
+                ));
+                attempts.set(attempts.get() + 1);
+                available.then_some(ResolvedSensor::Constant(42.0))
+            })
+        };
+
+        assert_eq!(read(1_000, false), vec![None, None]);
+        assert_eq!(attempts.get(), 0);
+        assert_eq!(read(2_000, false), vec![None, None]);
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(read(3_000, true), vec![None, None]);
+        assert_eq!(read(3_900, true), vec![None, None]);
+        assert_eq!(attempts.get(), 1);
+        assert_eq!(read(4_000, true), vec![Some(42.0), None]);
+        assert_eq!(read(10_000, true), vec![Some(42.0), None]);
+        assert_eq!(attempts.get(), 2);
+    }
+
+    #[test]
+    fn a_picked_sensor_is_looked_up_as_picked_and_automatic_by_category() {
+        let picked = Theme3dSlotConfig {
+            metric: None,
+            source: Some(SensorSourceConfig::Constant { value: 1.0 }),
+            bar_max: None,
+        };
+        assert!(matches!(
+            SensorLookup::for_slot(Some(&picked), "CPUTEMP"),
+            Some(SensorLookup::Source(SensorSourceConfig::Constant { .. }))
+        ));
+        let automatic = Theme3dSlotConfig {
+            source: None,
+            ..picked
+        };
+        assert!(matches!(
+            SensorLookup::for_slot(Some(&automatic), "DOWNDSPEED"),
+            Some(SensorLookup::Category(SensorCategory::NetworkRx))
+        ));
+        assert!(matches!(
+            SensorLookup::for_slot(None, "CPUTEMP"),
+            Some(SensorLookup::Category(SensorCategory::CpuTemp))
+        ));
+        assert!(SensorLookup::for_slot(Some(&automatic), "CPUFAN").is_none());
+    }
+
+    #[test]
+    fn sensors_are_listed_again_only_when_devices_change() {
+        let mut list = SensorList::new(&[]);
+        let relists = std::cell::Cell::new(0);
+        let devices = |names: &[&str]| vec![names.iter().map(OsString::from).collect::<Vec<_>>()];
+        let relist = |_: &[SensorInfo]| {
+            relists.set(relists.get() + 1);
+            Vec::new()
+        };
+        list.refresh_with(devices(&["hwmon0"]), relist);
+        list.refresh_with(devices(&["hwmon0"]), relist);
+        assert_eq!(relists.get(), 1);
+        list.refresh_with(devices(&["hwmon0", "hwmon1"]), relist);
+        assert_eq!(relists.get(), 2);
     }
 }
