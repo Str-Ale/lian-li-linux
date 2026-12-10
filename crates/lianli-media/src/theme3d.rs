@@ -50,17 +50,35 @@ fn unit_sprite_keys(unit: Theme3dUnit) -> Vec<&'static str> {
     }
 }
 
+/// lianli reads clocks in MHz and voltages in mV. Speed stays in MB/s even
+/// when the text switches to KB/s, so a bar maximum keeps one meaning.
+fn display_value(unit: Theme3dUnit, value: f32) -> f32 {
+    match unit {
+        Theme3dUnit::Ghz | Theme3dUnit::Volt => value / 1000.0,
+        _ => value,
+    }
+}
+
+fn bar_fraction(unit: Theme3dUnit, bar_max: Option<f32>, value: f32) -> f32 {
+    let range = match unit {
+        Theme3dUnit::Percent | Theme3dUnit::Celsius => 100.0,
+        _ => bar_max
+            .filter(|max| max.is_finite() && *max > 0.0)
+            .unwrap_or(100.0),
+    };
+    display_value(unit, value) / range
+}
+
 pub fn format_value(unit: Theme3dUnit, value: f32) -> Option<FormattedValue> {
     if !value.is_finite() {
         return None;
     }
-    let value = if value > 0.0 { value } else { 0.0 };
+    let value = display_value(unit, if value > 0.0 { value } else { 0.0 });
     let (text, unit_key) = match unit {
         Theme3dUnit::Percent | Theme3dUnit::Celsius | Theme3dUnit::Rpm | Theme3dUnit::Watt => {
             (format!("{:.0}", value.round()), unit_key(unit))
         }
-        Theme3dUnit::Volt => (format!("{value:.2}"), unit_key(unit)),
-        Theme3dUnit::Ghz => (format!("{:.2}", value / 1000.0), unit_key(unit)),
+        Theme3dUnit::Volt | Theme3dUnit::Ghz => (format!("{value:.2}"), unit_key(unit)),
         Theme3dUnit::Gb => (format!("{value:.1}"), unit_key(unit)),
         Theme3dUnit::Speed if value < 1.0 => (format!("{:.0}", (value * 1000.0).round()), "KB-S"),
         Theme3dUnit::Speed => (format!("{value:.1}"), "MB-S"),
@@ -171,7 +189,7 @@ struct Slot {
     metric: String,
     unit: Theme3dUnit,
     layout: Theme3dSlotLayout,
-    bar_range: f32,
+    bar_max: Option<f32>,
     sensor: Option<ResolvedSensor>,
     label: RgbaImage,
     units: Vec<(&'static str, RgbaImage)>,
@@ -199,13 +217,6 @@ impl Slot {
                 .and_then(|category| pick_source_for_category(category, all_sensors))
         });
         let sensor = source.and_then(|source| resolve_sensor_source(&source, all_sensors));
-        let bar_range = match unit {
-            Theme3dUnit::Percent | Theme3dUnit::Celsius => 100.0,
-            _ => config
-                .and_then(|config| config.bar_max)
-                .filter(|max| max.is_finite() && *max > 0.0)
-                .unwrap_or(100.0),
-        };
         let label = load_sprite(&sprites.join("label").join(format!("{metric}.png")))?;
         let units = unit_sprite_keys(unit)
             .into_iter()
@@ -218,7 +229,7 @@ impl Slot {
             metric,
             unit,
             layout: layout.clone(),
-            bar_range,
+            bar_max: config.and_then(|config| config.bar_max),
             sensor,
             label,
             units,
@@ -228,7 +239,7 @@ impl Slot {
     fn draw(&self, canvas: &mut RgbaImage, value: Option<f32>, digits: &DigitSprites) {
         let value = value.filter(|value| value.is_finite());
         if let (Some(bar), Some(value)) = (&self.layout.bar, value) {
-            fill_bar(canvas, bar, value / self.bar_range);
+            fill_bar(canvas, bar, bar_fraction(self.unit, self.bar_max, value));
         }
         draw_centred(canvas, &self.label, self.layout.label_center);
         let formatted = value.and_then(|value| format_value(self.unit, value));
@@ -451,11 +462,23 @@ mod tests {
         assert_eq!(f(Theme3dUnit::Speed, 0.4567), Some(("457".into(), "KB-S")));
         assert_eq!(f(Theme3dUnit::Speed, 12.34), Some(("12.3".into(), "MB-S")));
         assert_eq!(f(Theme3dUnit::Ghz, 4850.0), Some(("4.85".into(), "GHZ")));
+        assert_eq!(f(Theme3dUnit::Volt, 1240.0), Some(("1.24".into(), "V")));
+        assert_eq!(f(Theme3dUnit::Volt, -5.0), Some(("0.00".into(), "V")));
         assert_eq!(f(Theme3dUnit::Celsius, -3.0), Some(("0".into(), "C")));
         assert_eq!(format_value(Theme3dUnit::Rpm, f32::NAN), None);
         assert_eq!(digit_set_for("100"), DigitSet::Three);
         assert_eq!(digit_set_for("1200"), DigitSet::Four);
         assert_eq!(digit_set_for("12.3"), DigitSet::Three);
+    }
+
+    #[test]
+    fn bar_fraction_uses_display_units() {
+        assert_eq!(bar_fraction(Theme3dUnit::Ghz, Some(5.0), 2500.0), 0.5);
+        assert_eq!(bar_fraction(Theme3dUnit::Volt, Some(2.0), 1000.0), 0.5);
+        // 0.5 MB/s is shown as 500 KB-S, but the bar still counts in MB/s.
+        assert_eq!(bar_fraction(Theme3dUnit::Speed, Some(1.0), 0.5), 0.5);
+        assert_eq!(bar_fraction(Theme3dUnit::Percent, Some(5.0), 50.0), 0.5);
+        assert_eq!(bar_fraction(Theme3dUnit::Rpm, None, 50.0), 0.5);
     }
 
     #[test]
