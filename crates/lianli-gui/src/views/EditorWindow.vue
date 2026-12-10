@@ -7,7 +7,7 @@ import { pickMediaFile } from "@/utils/mediaPicker";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import type { UnlistenFn } from "@tauri-apps/api/event";
 import { invoke } from "@/utils/backendText";
-import type { LcdTemplate, Widget, Widget as W, RGBA, RGB, SensorSourceConfig } from "@/types";
+import type { LcdTemplate, Theme3dSummary, Widget, Widget as W, RGBA, RGB, SensorSourceConfig } from "@/types";
 import { useConfigStore } from "@/stores/config";
 import { useLcdStore } from "@/stores/lcd";
 import { useFonts } from "@/composables/useFonts";
@@ -15,6 +15,7 @@ import WidgetList from "@/components/editor/WidgetList.vue";
 import WidgetCanvas from "@/components/editor/WidgetCanvas.vue";
 import PropertiesPanel from "@/components/editor/PropertiesPanel.vue";
 import ColorPicker from "@/components/rgb/ColorPicker.vue";
+import Theme3dGrid from "@/components/lcd/Theme3dGrid.vue";
 import MediaAccessNotice from "@/components/lcd/MediaAccessNotice.vue";
 import SegmentedControl from "@/components/common/SegmentedControl.vue";
 import { screenPresets } from "@/constants/screen";
@@ -164,12 +165,34 @@ function onRotated(v: boolean) {
 
 const lastBgColor = ref<RGBA>([0, 0, 0, 255]);
 
-const bgType = computed(() => template.value?.background.type ?? "color");
+const THEME_3D_VIDEO = /\/3d-themes\/[^/]+\/video\.mp4$/;
+const show3dPicker = ref(false);
+
+const bgType = computed(() => {
+  const bg = template.value?.background;
+  if (bg?.type === "video" && THEME_3D_VIDEO.test(bg.path)) return "theme3d";
+  return bg?.type ?? "color";
+});
 const backgroundOptions = computed(() => [
   { value: "color" as const, label: t("editor.window.backgroundColor") },
   { value: "image" as const, label: t("editor.window.backgroundImage") },
   { value: "video" as const, label: t("editor.window.backgroundVideo") },
+  { value: "theme3d" as const, label: t("editor.window.background3dVideo") },
 ]);
+
+function onPick3dTheme(summary: Theme3dSummary) {
+  if (template.value) {
+    template.value.background = { type: "video", path: summary.video_mp4, fps: 25 };
+  }
+  show3dPicker.value = false;
+}
+
+function onBgKind(kind: string) {
+  if (kind === "color") setBgColorMode();
+  else if (kind === "video") void pickBgVideo();
+  else if (kind === "theme3d") show3dPicker.value = true;
+  else void pickBgImage();
+}
 
 function onBgColor(v: RGB | RGBA) {
   const rgba: RGBA = [v[0], v[1], v[2], v.length === 4 ? v[3] : 255];
@@ -564,7 +587,7 @@ function commitName() {
           :model-value="bgType"
           :options="backgroundOptions"
           :label="t('editor.window.backgroundType')"
-          @update:model-value="(kind) => (kind === 'color' ? setBgColorMode() : kind === 'video' ? pickBgVideo() : pickBgImage())"
+          @update:model-value="onBgKind"
         />
         <ColorPicker
           v-if="bgType === 'color'"
@@ -621,6 +644,13 @@ function commitName() {
         />
       </div>
     </div>
+
+    <n-modal v-model:show="show3dPicker">
+      <div class="exit-dialog theme3d-dialog" role="dialog" aria-modal="true" aria-labelledby="editor-3d-title">
+        <h2 id="editor-3d-title" class="exit-title">{{ t("editor.window.pick3dVideo") }}</h2>
+        <Theme3dGrid :selected="null" @select="onPick3dTheme" />
+      </div>
+    </n-modal>
 
     <n-modal
       :show="pendingExit !== null"
@@ -745,6 +775,11 @@ function commitName() {
   border-radius: 28px;
   background: var(--md-surface-container-high);
   color: var(--md-on-surface);
+}
+.theme3d-dialog {
+  width: min(720px, calc(100vw - 32px));
+  max-height: calc(100vh - 64px);
+  overflow-y: auto;
 }
 .exit-title {
   margin: 0;

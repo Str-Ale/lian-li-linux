@@ -10,6 +10,8 @@ export default {
     backgroundColor: "Color",
     backgroundImage: "Image",
     backgroundVideo: "Video",
+    background3dVideo: "3D video",
+    pick3dVideo: "Choose a 3D video",
     copyJson: "Copy JSON",
     jsonCopied: "Template JSON copied to clipboard",
     copyFailed: "Copy failed: {error}",

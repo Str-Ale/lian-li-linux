@@ -12,6 +12,8 @@ const messages: typeof en = {
     backgroundColor: "Color",
     backgroundImage: "Imagen",
     backgroundVideo: "Video",
+    background3dVideo: "Video 3D",
+    pick3dVideo: "Elegir un video 3D",
     copyJson: "Copiar JSON",
     jsonCopied: "JSON de la plantilla copiado al portapapeles",
     copyFailed: "No se pudo copiar: {error}",
