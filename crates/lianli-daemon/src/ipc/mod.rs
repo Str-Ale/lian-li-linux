@@ -51,9 +51,12 @@ pub(crate) fn persist_and_notify(
     state: &mut DaemonState,
     tx: &EventSender,
     label: &str,
-    config: lianli_shared::config::AppConfig,
+    mut config: lianli_shared::config::AppConfig,
 ) -> IpcResponse {
     use tracing::info;
+    // Pre-release clients can still send "type": "theme3d". Older daemons reject a
+    // config.json holding one, and other writers save state.config as it is.
+    lianli_shared::theme3d::migrate_legacy_lcds(&mut config.lcds);
     match write_config(&state.config_path, &config) {
         Ok(()) => {
             state.config = Some(config);

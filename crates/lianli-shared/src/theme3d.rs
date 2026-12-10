@@ -309,6 +309,12 @@ pub(crate) fn migrate_legacy_entry(lcd: &mut LcdConfig) {
     lcd.theme3d = Some(Theme3dSettings { theme, slots });
 }
 
+/// Loading a config migrates its entries. Entries from elsewhere, such as an
+/// IPC client, need this before they are stored.
+pub fn migrate_legacy_lcds(lcds: &mut [LcdConfig]) {
+    lcds.iter_mut().for_each(migrate_legacy_entry);
+}
+
 pub fn list_themes(themes_dir: &Path) -> Vec<(PathBuf, Theme3dManifest)> {
     let Ok(entries) = std::fs::read_dir(themes_dir) else {
         return Vec::new();

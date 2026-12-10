@@ -1030,6 +1030,59 @@ mod tests {
     }
 
     #[test]
+    fn pre_release_3d_theme_entries_sent_over_ipc_are_saved_as_video_entries() {
+        let library = tempfile::tempdir().unwrap();
+        let theme = library.path().join("3D9tech");
+        fs::create_dir(&theme).unwrap();
+        fs::write(
+            theme.join("theme.json"),
+            r#"{"version":1,"id":"3D9tech","name":"3D9tech","fps":25.0,"video":"video.h264",
+                "video_mp4":"video.mp4","preview":"preview.jpg","labels":[],"units":[],"slots":[]}"#,
+        )
+        .unwrap();
+        let legacy: lianli_shared::config::LcdConfig = serde_json::from_value(serde_json::json!({
+            "index": 0, "type": "theme3d", "path": theme.join("theme.json"),
+            "theme3d": {"slots": [{"metric": "CPUTEMP", "source": null, "bar_max": 90.0}]}
+        }))
+        .unwrap();
+        let requests = [
+            IpcRequest::SetConfig {
+                config: Box::new(AppConfig {
+                    lcds: vec![legacy.clone()],
+                    ..Default::default()
+                }),
+            },
+            IpcRequest::SetLcdMedia {
+                device_id: legacy.device_id(),
+                config: Box::new(legacy),
+            },
+        ];
+        for request in requests {
+            let root = tempfile::tempdir().unwrap();
+            let path = root.path().join("config.json");
+            let mut daemon = DaemonState::new(path.clone());
+            daemon.config = Some(AppConfig::default());
+            let state = Arc::new(Mutex::new(daemon));
+            let (tx, _rx) = std::sync::mpsc::channel();
+            let response = handle_request(request, &state, tx.into());
+            assert!(matches!(response, IpcResponse::Ok { .. }), "{response:?}");
+
+            let saved: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(saved["lcds"].as_array().unwrap().len(), 1, "{saved}");
+            let lcd = &saved["lcds"][0];
+            assert_eq!(lcd["type"], "video", "{saved}");
+            assert_eq!(lcd["path"], serde_json::json!(theme.join("video.mp4")));
+            assert_eq!(lcd["theme3d"]["theme"], "3D9tech");
+            assert_eq!(lcd["theme3d"]["slots"][0]["metric"], "CPUTEMP");
+            assert_eq!(lcd["theme3d"]["slots"][0]["bar_max"], 90.0);
+            let state = state.lock();
+            let kept = &state.config.as_ref().unwrap().lcds[0];
+            assert_eq!(kept.theme3d_settings().unwrap().theme, "3D9tech");
+        }
+    }
+
+    #[test]
     fn identity_reports_launch_scope_without_changing_ping_or_queueing_work() {
         let root = tempfile::tempdir().unwrap();
         let mut daemon = DaemonState::new("/custom/config.json".into());
