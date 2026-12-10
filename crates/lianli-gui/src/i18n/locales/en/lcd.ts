@@ -28,6 +28,7 @@ export default {
     noAutomaticSensor: "Pick a sensor; there's no automatic one for this value.",
     sensorMissing: "Sensor not available",
     sensorMissingHint: "The picked sensor is not available on this machine. Pick another sensor or choose Automatic.",
+    sensorMissingNoAutomaticHint: "The picked sensor is not available on this machine. Pick another sensor.",
     barMaxReset: "Reset to default",
     barMax: "Bar max",
     metrics: {

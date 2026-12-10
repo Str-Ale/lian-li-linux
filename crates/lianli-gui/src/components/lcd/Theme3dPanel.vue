@@ -114,6 +114,12 @@ function needsSensorPick(index: number): boolean {
   return !props.entry.theme3d?.slots[index]?.source && !hasAutomaticSensor(metricOf(index));
 }
 
+function missingSensorHint(index: number): string {
+  return t(
+    hasAutomaticSensor(metricOf(index)) ? "lcd.theme3d.sensorMissingHint" : "lcd.theme3d.sensorMissingNoAutomaticHint",
+  );
+}
+
 function onSensor(index: number, value: string) {
   if (value === MISSING_SENSOR || value === sensorValues.value[index]) return;
   slotConfig(index).source = decodeOption(value);
@@ -153,7 +159,7 @@ function onBarMax(index: number, value: number | null) {
             :options="sensorOptionsFor(index)"
             @update:value="(v: string) => onSensor(index, v)"
           />
-          <p v-if="sensorMissing(index)" class="muted hint">{{ t("lcd.theme3d.sensorMissingHint") }}</p>
+          <p v-if="sensorMissing(index)" class="muted hint">{{ missingSensorHint(index) }}</p>
           <p v-if="needsSensorPick(index)" class="muted hint">{{ t("lcd.theme3d.noAutomaticSensor") }}</p>
         </div>
         <div v-if="showsBarMax(index)" class="field">

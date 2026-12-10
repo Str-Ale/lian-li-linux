@@ -30,6 +30,7 @@ const messages: typeof en = {
     noAutomaticSensor: "请选择传感器；此数值没有自动传感器。",
     sensorMissing: "传感器不可用",
     sensorMissingHint: "所选传感器在本机上不可用。请选择其他传感器，或选择“自动”。",
+    sensorMissingNoAutomaticHint: "所选传感器在本机上不可用。请选择其他传感器。",
     barMaxReset: "恢复默认",
     barMax: "进度条最大值",
     metrics: {
