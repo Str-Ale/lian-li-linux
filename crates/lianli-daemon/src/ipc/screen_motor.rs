@@ -49,6 +49,12 @@ struct Position {
     height_steps: u32,
 }
 
+impl Position {
+    fn in_range(&self) -> bool {
+        self.tilt_steps <= TILT_MAX_STEPS && self.height_steps <= HEIGHT_MAX_STEPS
+    }
+}
+
 /// One relative motor command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Move {
@@ -123,7 +129,7 @@ fn position_path(state: &SharedState) -> PathBuf {
 
 fn load(path: &Path) -> Option<Position> {
     let text = std::fs::read_to_string(path).ok()?;
-    serde_json::from_str(&text).ok()
+    serde_json::from_str(&text).ok().filter(Position::in_range)
 }
 
 fn save(path: &Path, position: Option<Position>) -> Result<()> {
@@ -368,5 +374,40 @@ mod tests {
             calibration_moves().map(|m| m.steps),
             [TILT_HOME_STEPS, HEIGHT_HOME_STEPS, HEIGHT_DEFAULT_STEPS]
         );
+    }
+
+    #[test]
+    fn loads_saved_positions_and_treats_out_of_range_ones_as_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(POSITION_FILE);
+        let load_text = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            load(&path)
+        };
+        let load_steps = |tilt: i64, height: i64| {
+            load_text(&format!(
+                r#"{{"tilt_steps": {tilt}, "height_steps": {height}}}"#
+            ))
+        };
+        assert_eq!(load(&path), None);
+        assert_eq!(
+            load_text("{\n  \"tilt_steps\": 0,\n  \"height_steps\": 980\n}"),
+            Some(Position {
+                tilt_steps: 0,
+                height_steps: HEIGHT_DEFAULT_STEPS
+            })
+        );
+        assert_eq!(
+            load_steps(270, 1771),
+            Some(Position {
+                tilt_steps: TILT_MAX_STEPS,
+                height_steps: HEIGHT_MAX_STEPS
+            })
+        );
+        assert_eq!(load_steps(271, 0), None);
+        assert_eq!(load_steps(0, 1772), None);
+        assert_eq!(load_steps(0, 9800), None);
+        assert_eq!(load_steps(-1, 0), None);
+        assert_eq!(load_text("{\"tilt_steps\": 0"), None);
     }
 }
