@@ -77,8 +77,8 @@ impl StateSummary {
             .join(file);
         let failure = if file.parent() == Some(Path::new("profiles")) {
             PublicFailure::new(
-                text("control.switch.preRelease3dProfile", "A saved profile of the current mode still holds a 3D theme entry saved by a pre-release build. Re-save or delete that profile, then try again. The journal for lianli-control-switch.service names the file."),
-                format!("{} still holds a 3D theme entry saved by a pre-release build. Re-save or delete that profile, then try again", path.display()),
+                text("control.switch.preRelease3dProfile", "A saved profile of the current mode still holds a 3D theme entry saved by a pre-release build. Apply that profile and save it again, or delete it, then try again. The journal for lianli-control-switch.service names the file."),
+                format!("{} still holds a 3D theme entry saved by a pre-release build. Apply that profile and save it again, or delete it, then try again", path.display()),
             )
         } else {
             PublicFailure::new(

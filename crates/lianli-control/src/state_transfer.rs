@@ -1139,7 +1139,10 @@ mod tests {
                 let saved =
                     serde_json::json!({"name": "Old", "device_id": "offline", "lcds": lcds});
                 fs::write(&profile, serde_json::to_vec(&saved).unwrap()).unwrap();
-                (profile, "Re-save or delete that profile, then try again")
+                (
+                    profile,
+                    "Apply that profile and save it again, or delete it, then try again",
+                )
             } else {
                 let saved = serde_json::json!({"lcds": lcds});
                 fs::write(&config, serde_json::to_vec(&saved).unwrap()).unwrap();

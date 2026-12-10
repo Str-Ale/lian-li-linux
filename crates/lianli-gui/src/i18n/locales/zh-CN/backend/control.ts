@@ -36,7 +36,7 @@ const messages: typeof en = {
     preRelease3dSettings:
       "当前模式已保存的设置中仍有由预发布版本保存的 3D 主题条目。请打开 LCD 页面，进行任意更改并保存，然后重试。",
     preRelease3dProfile:
-      "当前模式的一个已保存配置文件中仍有由预发布版本保存的 3D 主题条目。请重新保存或删除该配置文件，然后重试。lianli-control-switch.service 的日志中写明了是哪个文件。",
+      "当前模式的一个已保存配置文件中仍有由预发布版本保存的 3D 主题条目。请先应用该配置文件并重新保存，或将其删除，然后重试。lianli-control-switch.service 的日志中写明了是哪个文件。",
   },
   route: {
     unsupportedContainer: "此容器中无法访问主机服务",
