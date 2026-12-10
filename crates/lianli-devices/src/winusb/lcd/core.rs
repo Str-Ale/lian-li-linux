@@ -1,3 +1,4 @@
+use super::overlay::{send_overlay_packets, OverlaySlot};
 use super::playback::{LcdRediscoveryRequired, LcdTransferInterrupted, PlaybackState};
 use super::ring::{RingDelivery, RingKey};
 use crate::crypto::{PacketBuilder, CMD_GET_H2_PARAMS, CMD_PUSH_RGB_DATA, CMD_SYNC_PUMP_FAN};
@@ -135,6 +136,8 @@ pub struct LcdLink {
     pending: Mutex<Vec<PendingCmd>>,
     telemetry_requested: Mutex<Option<Instant>>,
     stream_telemetry: Mutex<Option<crate::winusb::h2_aio::H2Params>>,
+    overlay: OverlaySlot,
+    hide_frames: Mutex<[u8; 32]>,
 }
 
 impl LcdLink {
@@ -152,6 +155,8 @@ impl LcdLink {
             pending: Mutex::new(Vec::new()),
             telemetry_requested: Mutex::new(None),
             stream_telemetry: Mutex::new(None),
+            overlay: OverlaySlot::default(),
+            hide_frames: Mutex::new([0; 32]),
         }
     }
 
@@ -526,6 +531,29 @@ impl LcdLink {
             .map(|c| c.queued_at.elapsed())
             .max()
     }
+
+    /// Latest wins: an overlay the stream thread has not sent yet is replaced.
+    pub fn queue_overlay(&self, packets: Vec<Vec<u8>>) {
+        self.overlay.put(packets);
+    }
+
+    /// HideShowFrames parameters, sent at the next HS2 init rather than
+    /// immediately. All zero means no hidden frames.
+    pub fn set_hide_frames(&self, params: [u8; 32]) {
+        *self.hide_frames.lock() = params;
+    }
+
+    pub(crate) fn hide_frames(&self) -> [u8; 32] {
+        *self.hide_frames.lock()
+    }
+
+    pub(crate) fn take_due_overlay(&self, now: Instant) -> Option<Vec<Vec<u8>>> {
+        self.overlay.take_due(now)
+    }
+
+    pub(crate) fn clear_overlay(&self) {
+        self.overlay.clear();
+    }
 }
 
 const DEFAULT_H264_CHUNK_SIZE: usize = 202_752;
@@ -614,6 +642,7 @@ const PANEL_POLL_READ: Duration = Duration::from_millis(500);
 const HOLD_MIN_INTERVAL: Duration = Duration::from_secs(3);
 /// Chunk writes slower than this are logged: the panel NAKed bulk OUT.
 const SLOW_CHUNK_WRITE: Duration = Duration::from_millis(100);
+const OVERLAY_REPLY_WAIT: Duration = Duration::from_millis(200);
 /// A panel that stalls again this soon after a resend escalates to the
 /// daemon's bounded recreation instead of looping on reopen and resend.
 const CHUNK_RESEND_COOLDOWN: Duration = Duration::from_secs(60);
@@ -1415,6 +1444,27 @@ impl WinUsbLcdCore {
         Ok(())
     }
 
+    /// Overlays skip the buffer-level gate of deferred control commands (see
+    /// `OVERLAY_MIN_GAP`). Only the stream thread calls this, between chunks.
+    fn flush_overlay(&mut self) {
+        let Some(packets) = self.transport.take_due_overlay(Instant::now()) else {
+            return;
+        };
+        send_overlay_packets(&packets, |packet| self.send_overlay_packet(packet));
+    }
+
+    /// One guard across write, reply read and flush, as in `send_deferred`.
+    fn send_overlay_packet(&self, packet: &[u8]) -> Result<()> {
+        let bulk = self.transport.lock();
+        bulk.write_full(packet, self.write_timeout)?;
+        let mut reply = [0u8; 512];
+        if let Err(error) = bulk.read(&mut reply, OVERLAY_REPLY_WAIT) {
+            debug!("No reply to LCD overlay packet: {error}");
+        }
+        bulk.read_flush();
+        Ok(())
+    }
+
     /// Send the queued PushRgbData mid-stream and bring the panel back,
     /// from the stream thread. StopPlay and StopClock
     /// first, then `LcdLink::push_and_recover` (push, reopen, wait for
@@ -1553,6 +1603,7 @@ impl WinUsbLcdCore {
                 .context("LCD buffer did not drain; stopping H.264 playback")?;
         }
         self.flush_pending_control(Some(level));
+        self.flush_overlay();
         self.query_stream_telemetry(level);
         Ok(())
     }
@@ -1677,6 +1728,7 @@ impl WinUsbLcdCore {
             let _bulk = self.transport.lock();
             self.transport.set_streaming(false);
         }
+        self.transport.clear_overlay();
         if !clean || stopped.is_err() || lianli_transport::usb::shutting_down() {
             // Play-safe commands are resent every tick anyway; a queued
             // ring write is kept for the next stream start or the control

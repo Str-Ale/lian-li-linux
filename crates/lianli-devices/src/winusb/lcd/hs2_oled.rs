@@ -55,11 +55,12 @@ impl Hs2OledWinUsbLcd {
 
         self.core.stop_playback()?;
 
+        let hide_frames = self.core.shared_transport().hide_frames();
         let hide_show = self
             .core
             .builder_mut()
-            .hide_show_frames_none_header_winusb();
-        self.core.send_command(hide_show, "SetHideShowFramesNone");
+            .hide_show_frames_header_winusb(&hide_frames);
+        self.core.send_command(hide_show, "SetHideShowFrames");
 
         let sync = self.core.builder_mut().sync_clock_header_winusb(2);
         self.core.send_command(sync, "SyncClock");
