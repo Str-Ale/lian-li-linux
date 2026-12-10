@@ -291,7 +291,7 @@ Both write methods return as soon as the job has started, and fail with "The scr
 
 In desktop mode the panel works as an extra monitor (see [Desktop display backends](desktop-backends.md)). Upstream `lianli-session` forced the panel output's transform to normal in its Hyprland backend.
 
-The fork keeps the transform from your monitor rule. This affects every Lian Li panel in Hyprland desktop mode, but was only tried on the OLED Curve. Hyprland's screencopy returns the already-rotated frame, so the fork rotates each captured frame back to the panel's native resolution (1048x2288 on the OLED Curve) and remaps the damage rectangles.
+The fork keeps the transform from your monitor rule. This affects every Lian Li panel in Hyprland desktop mode, but was only tried on the OLED Curve. Hyprland's screencopy returns the already-rotated frame, so the fork rotates each captured frame back into the mode that lianli-session sets for the panel (1048x2288 on the OLED Curve) and remaps the damage rectangles.
 
 1. Find the panel's output name with `hyprctl monitors`. It is `LianLi-` followed by 24 hex digits.
 2. Add a monitor rule. This example is for `hyprland.conf`:
