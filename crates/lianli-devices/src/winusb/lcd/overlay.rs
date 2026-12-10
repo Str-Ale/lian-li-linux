@@ -142,6 +142,20 @@ mod tests {
     }
 
     #[test]
+    fn clear_at_stream_begin_drops_late_push_and_restarts_pacing() {
+        let slot = OverlaySlot::default();
+        let t0 = Instant::now();
+        slot.put(vec![vec![1]]);
+        assert_eq!(slot.take_due(t0), Some(vec![vec![1]]));
+        slot.put(vec![vec![2]]);
+        slot.clear();
+        let first_chunk = t0 + Duration::from_millis(10);
+        assert_eq!(slot.take_due(first_chunk), None);
+        slot.put(vec![vec![3]]);
+        assert_eq!(slot.take_due(first_chunk), Some(vec![vec![3]]));
+    }
+
+    #[test]
     fn overlay_packets_are_framerate_then_png() {
         let mut b = PacketBuilder::new();
         let png = vec![0x89, b'P', b'N', b'G', 1, 2, 3];

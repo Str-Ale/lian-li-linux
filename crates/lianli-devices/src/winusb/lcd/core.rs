@@ -1703,6 +1703,8 @@ impl WinUsbLcdCore {
     fn stream_begin(&mut self) {
         self.last_telemetry_query = Some(Instant::now());
         self.telemetry_retry_at = None;
+        // An overlay queued between streams belongs to the previous one.
+        self.transport.clear_overlay();
         let _bulk = self.transport.lock();
         self.transport.set_streaming(true);
     }
