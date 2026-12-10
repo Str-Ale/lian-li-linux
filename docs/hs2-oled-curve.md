@@ -12,7 +12,7 @@ Upstream already supports this AIO's LCD, RGB and pump. Everything outside these
 >
 > - The protocols were reverse-engineered from USB captures of L-Connect 3, so behavior can differ between firmware revisions.
 > - The code was written and reviewed by an AI coding agent. The fork's owner tested an earlier build on a single unit; [Status](#status) shows what was checked.
-> - The fixes since then have not run on hardware. They cover the [motor position tracking](#how-the-daemon-tracks-a-move) and `hs2-motor`'s wait and exit status; the 3D theme config entry, library lookup, managed copies, handling of pre-release entries, sensor retry, overlay recovery and editor; and the fallback for flipped Hyprland transforms. The Rust parts of these fixes have unit tests; the `hs2-motor` and GUI parts have none. The motor commands, step counts and calibration sequence are unchanged from the tested build.
+> - The fixes since then have not run on hardware. They cover the [motor position tracking](#how-the-daemon-tracks-a-move) and `hs2-motor`'s wait and exit status; the 3D theme config entry, library lookup, managed copies, handling of pre-release entries, sensor retry, overlay recovery and editor; and, for Hyprland rotation, the fallback for flipped transforms, the handling of releases before 0.57 and a faster frame copy. The Rust parts of these fixes have unit tests; the `hs2-motor` and GUI parts have none. The motor commands, step counts and calibration sequence are unchanged from the tested build.
 >
 > Read the [disclaimer](../DISCLAIMER.md) first. Neither sgtaziz nor Lian Li endorses this fork, so [report problems](#reporting-problems) with these features to the fork, not upstream.
 
@@ -23,7 +23,7 @@ Upstream already supports this AIO's LCD, RGB and pump. Everything outside these
 | 3D themes | Imports L-Connect 3D themes and plays them with live sensor values | Earlier build, one unit: 3D9tech showing CPU load looked correct | Number formatting, choice of 3- or 4-digit sprites, 4-digit spacing, HideShowFrames (`0x68`) layout |
 | 3D video background | Uses a theme's video as a template background | Not confirmed | - |
 | Screen motors | Calibration and absolute tilt and height through `hs2-motor` or IPC; relative moves in `hs2-motor` | Earlier build, one unit: the motors moved as expected after calibration. The travel time estimates are not confirmed | Travel rates, especially for tilt |
-| Hyprland rotation | Keeps the monitor rule's transform (0-3) in desktop mode, on every Lian Li panel, and streams flipped transforms (4-7) unrotated | Earlier build, one OLED Curve: a plain rotation worked. Other panels and the flipped fallback are not confirmed | - |
+| Hyprland rotation | Keeps the monitor rule's transform (0-3) in desktop mode, on every Lian Li panel, and streams flipped transforms (4-7) unrotated | Earlier build, one OLED Curve on Hyprland 0.57: transforms 1 and 3 worked. 180° turns, other panels, Hyprland before 0.57 and the flipped fallback are not confirmed | - |
 
 For all three features:
 
@@ -291,10 +291,22 @@ Both write methods return as soon as the job has started, and fail with "The scr
 
 In desktop mode the panel works as an extra monitor (see [Desktop display backends](desktop-backends.md)). Upstream `lianli-session` forced the panel output's transform to normal in its Hyprland backend.
 
-The fork keeps the transform from your monitor rule. This affects every Lian Li panel in Hyprland desktop mode, but was only tried on the OLED Curve. Hyprland's screencopy returns the already-rotated frame, so the fork rotates each captured frame back into the mode that lianli-session sets for the panel (1048x2288 on the OLED Curve) and remaps the damage rectangles.
+The fork keeps the transform from your monitor rule. This affects every Lian Li panel in Hyprland desktop mode, but was only tried on the OLED Curve. On Hyprland 0.57 and newer, screencopy returns the rotated output's logical image, so the fork turns each captured frame back into the mode that lianli-session sets for the panel (1048x2288 on the OLED Curve) and remaps the damage rectangles. Earlier releases return frames already rotated for the panel, and the fork passes them through.
 
 1. Find the panel's output name with `hyprctl monitors`. It is `LianLi-` followed by 24 hex digits.
-2. Add a monitor rule. This example is for the OLED Curve, in `hyprland.conf`:
+2. Add a monitor rule. This example is for the OLED Curve. Hyprland 0.57 and newer read it from the Lua config:
+
+   ```lua
+   hl.monitor({
+       output    = "LianLi-<24 hex digits>",
+       mode      = "1048x2288@60",
+       position  = "auto",
+       scale     = 1,
+       transform = 1,
+   })
+   ```
+
+   Older releases read `hyprland.conf`:
 
    ```ini
    monitor = LianLi-<24 hex digits>, 1048x2288@60, auto, 1, transform, 1
@@ -307,7 +319,9 @@ The fork keeps the transform from your monitor rule. This affects every Lian Li 
    systemctl --user restart lianli-session
    ```
 
-Transforms 0-3 are supported. lianli-session cannot undo a flipped transform (4-7), so it replaces it with normal: the panel shows the desktop unrotated, as with transform 0 (portrait on the OLED Curve). Each time the stream starts, the session log has one warning: "Desktop capture cannot undo transform N (...) on Hyprland output LianLi-...; streaming it unrotated". A rotation change that Hyprland reports while the panel streams stops the stream with "Owned output rotation changed during playback", or with "Flipped output transforms are not supported for desktop capture" if the new transform is flipped (4-7).
+Transforms 0-3 are supported. lianli-session does not support flipped transforms (4-7), so it replaces them with normal: the panel shows the desktop unrotated, as with transform 0 (portrait on the OLED Curve). Each time the stream starts, the session log has one warning: "Desktop capture does not support flipped transform N (...) on Hyprland output LianLi-...; streaming it unrotated". A rotation change that Hyprland reports while the panel streams stops the stream with "Owned output rotation changed during playback", or with "Flipped output transforms are not supported for desktop capture" if the new transform is flipped (4-7). Hyprland 0.56 and 0.57 releases do not report a change of the transform alone, which is one more reason to restart the session helper after changing it.
+
+Hyprland git builds made between the screencopy change and the 0.57.0 version bump report 0.56 but already return logical images. On those builds, 180° turns and square panels stay unrotated; quarter turns on non-square panels, such as the OLED Curve's transforms 1 and 3, still work.
 
 KDE Plasma (KWin) rotates the output itself and is not affected by this change. Set the rotation in KDE's display settings.
 
