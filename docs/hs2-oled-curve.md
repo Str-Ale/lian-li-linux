@@ -6,7 +6,7 @@ This fork of [Lian Li Linux](https://github.com/sgtaziz/lian-li-linux), based on
 - control of the motorized screen;
 - screen rotation in Hyprland desktop mode.
 
-Upstream already supports this AIO's LCD, RGB and pump. Everything outside these three features is upstream code, although some 3D theme changes are in LCD streaming code that other media also use.
+Upstream already supports this AIO's LCD, RGB and pump. Everything outside these three features is upstream code, although some 3D theme changes are in LCD streaming code that other media also use. The rotation change affects every Lian Li panel in desktop mode on Hyprland, but was only tried on the OLED Curve.
 
 > **Note:** These features are experimental.
 >
@@ -23,7 +23,7 @@ Upstream already supports this AIO's LCD, RGB and pump. Everything outside these
 | 3D themes | Imports L-Connect 3D themes and plays them with live sensor values | Earlier build, one unit: 3D9tech showing CPU load looked correct | Number formatting, choice of 3- or 4-digit sprites, 4-digit spacing, HideShowFrames (`0x68`) layout |
 | 3D video background | Uses a theme's video as a template background | Not confirmed | - |
 | Screen motors | Calibration and absolute tilt and height through `hs2-motor` or IPC; relative moves in `hs2-motor` | Earlier build, one unit: the motors moved as expected after calibration. The travel time estimates are not confirmed | Travel rates, especially for tilt |
-| Hyprland rotation | Keeps the monitor rule's transform (0-3) in desktop mode, and streams flipped transforms (4-7) unrotated | Earlier build, one unit: a plain rotation worked. The flipped fallback is not confirmed | - |
+| Hyprland rotation | Keeps the monitor rule's transform (0-3) in desktop mode, on every Lian Li panel, and streams flipped transforms (4-7) unrotated | Earlier build, one OLED Curve: a plain rotation worked. Other panels and the flipped fallback are not confirmed | - |
 
 For all three features:
 
@@ -288,7 +288,7 @@ Both write methods return as soon as the job has started, and fail with "The scr
 
 In desktop mode the panel works as an extra monitor (see [Desktop display backends](desktop-backends.md)). Upstream `lianli-session` forced the panel output's transform to normal in its Hyprland backend.
 
-The fork keeps the transform from your monitor rule. Hyprland's screencopy returns the already-rotated frame, so the fork rotates each captured frame back to the panel's native 1048x2288 and remaps the damage rectangles.
+The fork keeps the transform from your monitor rule. This affects every Lian Li panel in Hyprland desktop mode, but was only tried on the OLED Curve. Hyprland's screencopy returns the already-rotated frame, so the fork rotates each captured frame back to the panel's native resolution (1048x2288 on the OLED Curve) and remaps the damage rectangles.
 
 1. Find the panel's output name with `hyprctl monitors`. It is `LianLi-` followed by 24 hex digits.
 2. Add a monitor rule. This example is for `hyprland.conf`:

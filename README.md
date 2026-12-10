@@ -13,7 +13,8 @@
 > This is a fork of [sgtaziz/lian-li-linux](https://github.com/sgtaziz/lian-li-linux) with
 > experimental HydroShift II OLED Curve features: 3D themes, screen motor control and Hyprland
 > desktop-mode rotation. It is not affiliated with Lian Li or the upstream project. The screen
-> motors have no position feedback. Use this fork at your own risk, and read
+> motors have no position feedback. Hyprland rotation affects every Lian Li panel in desktop
+> mode, but was only tried on the OLED Curve. Use this fork at your own risk, and read
 > [DISCLAIMER.md](DISCLAIMER.md) and [the OLED Curve guide](docs/hs2-oled-curve.md) first. The
 > packages listed further down install upstream, not this fork. Report problems with these
 > features in [this fork's issues](https://github.com/Str-Ale/lian-li-linux/issues), not upstream.
