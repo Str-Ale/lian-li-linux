@@ -9,7 +9,17 @@ const messages: typeof en = {
     color: "Color sólido",
     sensor: "Medidor de sensor",
     custom: "Plantilla",
+    theme3d: "Tema 3D",
     legacy: "Heredado",
+  },
+  theme3d: {
+    empty: "Aún no se han importado temas 3D. Ejecuta hs2-3d-import --source <carpeta hydroshift-ii-oled-curve de L-Connect> y luego actualiza.",
+    refresh: "Actualizar",
+    slot: "Valor {n}",
+    shows: "Muestra",
+    sensor: "Sensor",
+    automatic: "Automático",
+    barMax: "Máximo de la barra",
   },
   page: {
     hideCopies: "Ocultar copias",

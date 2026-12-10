@@ -19,6 +19,7 @@ import { brightnessError } from "@/utils/brightnessControl";
 import { matchesMediaFile, pickMediaFile } from "@/utils/mediaPicker";
 import { h264Disabled } from "@/utils/h264";
 import SensorGaugeEditor from "@/components/lcd/SensorGaugeEditor.vue";
+import Theme3dPanel from "@/components/lcd/Theme3dPanel.vue";
 import ColorPicker from "@/components/rgb/ColorPicker.vue";
 import OrientationPicker from "@/components/common/OrientationPicker.vue";
 import LabeledSlider from "@/components/common/LabeledSlider.vue";
@@ -90,6 +91,8 @@ function onSelectDevice(id: string) {
   config.markDirty();
 }
 
+const supportsTheme3d = computed(() => selectedDevice.value?.family === "HydroShift2OledCurveLcd");
+
 const mediaTypeOptions = computed(() => [
   { label: t("lcd.mediaTypes.image"), value: "image" },
   { label: t("lcd.mediaTypes.video"), value: "video" },
@@ -97,6 +100,9 @@ const mediaTypeOptions = computed(() => [
   { label: t("lcd.configCard.mediaTypeOptions.solidColor"), value: "color" },
   { label: t("lcd.configCard.mediaTypeOptions.sensorGauge"), value: "sensor" },
   { label: t("lcd.configCard.mediaTypeOptions.customTemplate"), value: "custom" },
+  ...(supportsTheme3d.value || props.entry.type === "theme3d"
+    ? [{ label: t("lcd.mediaTypes.theme3d"), value: "theme3d" }]
+    : []),
 ]);
 
 function onMediaType(v: MediaType) {
@@ -785,7 +791,7 @@ async function handleStopClean() {
 
     <section class="panel">
     <h3 class="panel-title">{{ t("lcd.configCard.contentSection") }}</h3>
-    <div v-if="entry.type !== 'custom'" class="media-layout" :class="{ 'with-preview': showPreview }">
+    <div v-if="entry.type !== 'custom' && entry.type !== 'theme3d'" class="media-layout" :class="{ 'with-preview': showPreview }">
       <div class="media-settings">
         <div v-if="isFileMedia" class="field">
           <label class="muted">{{ t("lcd.configCard.path") }}</label>
@@ -898,6 +904,8 @@ async function handleStopClean() {
         </div>
       </aside>
     </div>
+
+    <Theme3dPanel v-if="entry.type === 'theme3d'" :entry="entry" />
 
     <!-- Custom template -->
     <template v-if="entry.type === 'custom'">

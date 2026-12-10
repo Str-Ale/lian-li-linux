@@ -9,7 +9,17 @@ const messages: typeof en = {
     color: "纯色",
     sensor: "传感器仪表",
     custom: "模板",
+    theme3d: "3D 主题",
     legacy: "旧版",
+  },
+  theme3d: {
+    empty: "尚未导入 3D 主题。请运行 hs2-3d-import --source <L-Connect 的 hydroshift-ii-oled-curve 文件夹>,然后刷新。",
+    refresh: "刷新",
+    slot: "数值 {n}",
+    shows: "显示",
+    sensor: "传感器",
+    automatic: "自动",
+    barMax: "进度条最大值",
   },
   page: {
     hideCopies: "隐藏副本",

@@ -1,0 +1,143 @@
+<script setup lang="ts">
+import { computed } from "vue";
+import type { LcdConfig, Theme3dSlotConfig, Theme3dSummary } from "@/types";
+import { useTranslate } from "@/i18n";
+import { useConfigStore } from "@/stores/config";
+import { useTheme3dStore } from "@/stores/theme3d";
+import { enumerateSensorsAsOptions, optionForConfig, decodeOption } from "@/stores/sensorOptions";
+import { barMaxSuffix } from "@/utils/theme3dMetrics";
+import NumberField from "@/components/common/NumberField.vue";
+import SensorSelect from "@/components/common/SensorSelect.vue";
+import Theme3dGrid from "@/components/lcd/Theme3dGrid.vue";
+
+const props = defineProps<{ entry: LcdConfig }>();
+
+const t = useTranslate();
+const config = useConfigStore();
+const store = useTheme3dStore();
+
+const summary = computed(() => store.themes.find((theme) => theme.theme_json === props.entry.path) ?? null);
+
+const sensorOptions = computed(() => [
+  { label: t("lcd.theme3d.automatic"), value: "" },
+  ...enumerateSensorsAsOptions(config.sensors, false),
+]);
+
+function selectTheme(theme: Theme3dSummary) {
+  props.entry.path = theme.theme_json;
+  props.entry.theme3d = {
+    slots: theme.slots.map(() => ({ metric: null, source: null, bar_max: null })),
+  };
+  config.markDirty();
+}
+
+function slotConfig(index: number): Theme3dSlotConfig {
+  const settings = (props.entry.theme3d ??= { slots: [] });
+  while (settings.slots.length <= index) settings.slots.push({ metric: null, source: null, bar_max: null });
+  return settings.slots[index];
+}
+
+function metricOf(index: number): string {
+  return props.entry.theme3d?.slots[index]?.metric ?? summary.value?.slots[index]?.metric ?? "";
+}
+
+function barSuffix(index: number): string | null {
+  return barMaxSuffix(metricOf(index));
+}
+
+function showsBarMax(index: number): boolean {
+  return !!summary.value?.slots[index]?.has_bar && barSuffix(index) !== null;
+}
+
+const metricOptions = computed(() => (summary.value?.labels ?? []).map((label) => ({ label, value: label })));
+
+function onMetric(index: number, value: string) {
+  const slot = slotConfig(index);
+  slot.metric = value;
+  slot.bar_max = null;
+  config.markDirty();
+}
+
+function sensorValue(index: number): string {
+  return optionForConfig(config.sensors, props.entry.theme3d?.slots[index]?.source);
+}
+
+function onSensor(index: number, value: string) {
+  slotConfig(index).source = decodeOption(value);
+  config.markDirty();
+}
+
+function onBarMax(index: number, value: number) {
+  slotConfig(index).bar_max = value;
+  config.markDirty();
+}
+</script>
+
+<template>
+  <div class="theme3d-panel">
+    <Theme3dGrid :selected="entry.path" @select="selectTheme" />
+    <div v-if="summary" class="slots">
+      <div v-for="(_, index) in summary.slots" :key="index" class="slot">
+        <h4 class="slot-title">{{ t("lcd.theme3d.slot", { n: index + 1 }) }}</h4>
+        <div class="field">
+          <label class="muted">{{ t("lcd.theme3d.shows") }}</label>
+          <n-select
+            size="small"
+            :value="metricOf(index)"
+            :options="metricOptions"
+            @update:value="(v: string) => onMetric(index, v)"
+          />
+        </div>
+        <div class="field">
+          <label class="muted">{{ t("lcd.theme3d.sensor") }}</label>
+          <SensorSelect
+            size="small"
+            filterable
+            :value="sensorValue(index)"
+            :options="sensorOptions"
+            @update:value="(v: string) => onSensor(index, v)"
+          />
+        </div>
+        <div v-if="showsBarMax(index)" class="field">
+          <label class="muted">{{ t("lcd.theme3d.barMax") }}</label>
+          <NumberField
+            :model-value="entry.theme3d?.slots[index]?.bar_max ?? null"
+            :label="t('lcd.theme3d.barMax')"
+            :unit="barSuffix(index) ?? undefined"
+            :min="0"
+            :max="1000000"
+            :precision="2"
+            @update:model-value="(v) => onBarMax(index, v)"
+          />
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.theme3d-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.slots {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 16px;
+}
+.slot {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.slot-title {
+  margin: 0;
+  font-size: 13px;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+</style>

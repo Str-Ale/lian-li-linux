@@ -7,7 +7,17 @@ export default {
     color: "Solid color",
     sensor: "Sensor gauge",
     custom: "Template",
+    theme3d: "3D theme",
     legacy: "Legacy",
+  },
+  theme3d: {
+    empty: "No 3D themes imported yet. Run hs2-3d-import --source <L-Connect hydroshift-ii-oled-curve folder>, then refresh.",
+    refresh: "Refresh",
+    slot: "Value {n}",
+    shows: "Shows",
+    sensor: "Sensor",
+    automatic: "Automatic",
+    barMax: "Bar max",
   },
   page: {
     hideCopies: "Hide copies",

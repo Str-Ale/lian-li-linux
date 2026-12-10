@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import { Plus, Image, Film, Palette, Gauge, GripVertical, LayoutTemplate, MonitorOff } from "lucide-vue-next";
+import { Plus, Image, Film, Palette, Gauge, Box, GripVertical, LayoutTemplate, MonitorOff } from "lucide-vue-next";
 import type { LcdConfig, MediaType } from "@/types";
 import { useConfigStore } from "@/stores/config";
 import { useDevicesStore } from "@/stores/devices";
@@ -48,6 +48,7 @@ const MEDIA_META: Record<MediaType, { label: MessageKey; icon: typeof Image }> =
   color: { label: "lcd.mediaTypes.color", icon: Palette },
   sensor: { label: "lcd.mediaTypes.sensor", icon: Gauge },
   custom: { label: "lcd.mediaTypes.custom", icon: LayoutTemplate },
+  theme3d: { label: "lcd.mediaTypes.theme3d", icon: Box },
   doublegauge: { label: "lcd.mediaTypes.legacy", icon: Gauge },
   cooler: { label: "lcd.mediaTypes.legacy", icon: Gauge },
 };
