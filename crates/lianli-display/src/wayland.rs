@@ -121,7 +121,10 @@ impl HyprlandCapture {
         );
         // A Wayland position override would take precedence over later Hyprland rules.
         target.set_scale(1.0);
-        target.set_transform(wl_output::Transform::Normal);
+        // Keep the transform Hyprland gave the output (e.g. from a monitor rule).
+        // Screencopy still returns frames in the panel's native mode
+        // orientation, so a rotated desktop needs no other changes.
+        target.set_transform(head.transform);
         config.apply();
         self.state.configuration = Some(config);
         Ok(())
@@ -176,7 +179,19 @@ impl Capture for HyprlandCapture {
                 flip_rows(
                     &mut buffer.pixels,
                     buffer.stride,
-                    self.state.mode.height as usize,
+                    buffer.spec.height as usize,
+                );
+            }
+            if self.state.rotation != Rotation::None {
+                let size = self.state.mode.width as usize * self.state.mode.height as usize * 4;
+                buffer.rotated.resize(size, 0);
+                rotate_pixels(
+                    &buffer.pixels,
+                    buffer.stride,
+                    buffer.spec.width as usize,
+                    buffer.spec.height as usize,
+                    &mut buffer.rotated,
+                    self.state.rotation,
                 );
             }
             self.state.timestamp = self.state.pending_timestamp.take();
@@ -229,14 +244,14 @@ impl Capture for HyprlandCapture {
             .buffer
             .as_ref()
             .context("Capture buffer unavailable")?;
-        Frame::new(
-            self.state.mode,
-            buffer.format,
-            buffer.stride,
-            &buffer.pixels,
-        )
-        .and_then(|frame| frame.with_damage(self.state.damage))
-        .map(|frame| frame.with_timestamp(self.state.timestamp))
+        let (stride, pixels) = if self.state.rotation == Rotation::None {
+            (buffer.stride, &buffer.pixels[..])
+        } else {
+            (self.state.mode.width as usize * 4, &buffer.rotated[..])
+        };
+        Frame::new(self.state.mode, buffer.format, stride, pixels)
+            .and_then(|frame| frame.with_damage(self.state.damage))
+            .map(|frame| frame.with_timestamp(self.state.timestamp))
     }
 }
 
@@ -276,6 +291,7 @@ struct State {
     damage: crate::frame::FrameDamage,
     pending_damage: crate::frame::FrameDamage,
     y_invert: bool,
+    rotation: Rotation,
     error: Option<String>,
 }
 
@@ -287,7 +303,30 @@ impl State {
         let bottom = y
             .checked_add(height)
             .context("Capture damage height overflow")?;
-        let damage = crate::frame::FrameDamage::rectangle(self.mode, [x, y, right, bottom])?;
+        // Screencopy reports damage in the rotated (logical) frame; map it back
+        // to the panel's native orientation.
+        let bounds = match (self.rotation, self.buffer_spec) {
+            (Rotation::None, _) | (_, None) => [x, y, right, bottom],
+            (Rotation::Ccw90, Some(spec)) => [
+                y,
+                spec.width.saturating_sub(right),
+                bottom,
+                spec.width.saturating_sub(x),
+            ],
+            (Rotation::Cw90, Some(spec)) => [
+                spec.height.saturating_sub(bottom),
+                x,
+                spec.height.saturating_sub(y),
+                right,
+            ],
+            (Rotation::Half, Some(spec)) => [
+                spec.width.saturating_sub(right),
+                spec.height.saturating_sub(bottom),
+                spec.width.saturating_sub(x),
+                spec.height.saturating_sub(y),
+            ],
+        };
+        let damage = crate::frame::FrameDamage::rectangle(self.mode, bounds)?;
         self.pending_damage = self.pending_damage.union(damage);
         Ok(())
     }
@@ -328,6 +367,7 @@ impl State {
             damage: crate::frame::FrameDamage::Unknown,
             pending_damage: crate::frame::FrameDamage::Unchanged,
             y_invert: false,
+            rotation: Rotation::None,
             error: None,
         }
     }
@@ -354,10 +394,28 @@ impl State {
         let spec = self
             .buffer_spec
             .context("Compositor does not offer CPU capture buffers")?;
+        let transform = self
+            .heads
+            .values()
+            .find(|head| head.name == self.target_name)
+            .map_or(wl_output::Transform::Normal, |head| head.transform);
+        let rotation = Rotation::from_transform(transform)?;
+        let (width, height) = if rotation.swaps_axes() {
+            (self.mode.height, self.mode.width)
+        } else {
+            (self.mode.width, self.mode.height)
+        };
         ensure!(
-            spec.width == self.mode.width && spec.height == self.mode.height,
-            "Capture geometry differs from the physical panel mode"
+            spec.width == width && spec.height == height,
+            "Capture geometry {}x{} differs from the physical panel mode",
+            spec.width,
+            spec.height
         );
+        ensure!(
+            !self.delivered || rotation == self.rotation,
+            "Owned output rotation changed during playback"
+        );
+        self.rotation = rotation;
         if self
             .buffer
             .as_ref()
@@ -408,6 +466,8 @@ struct Buffer {
     proxy: wl_buffer::WlBuffer,
     file: File,
     pixels: Vec<u8>,
+    /// Frame rotated back to the panel's native orientation (rotated outputs only).
+    rotated: Vec<u8>,
     stride: usize,
     format: PixelFormat,
     spec: BufferSpec,
@@ -458,6 +518,7 @@ impl Buffer {
             proxy,
             file,
             pixels: vec![0; size],
+            rotated: Vec::new(),
             stride: spec.stride as usize,
             format,
             spec,
@@ -490,6 +551,64 @@ fn flip_rows(pixels: &mut [u8], stride: usize, height: usize) {
         let opposite = height - row - 1;
         let (top, bottom) = pixels.split_at_mut(opposite * stride);
         top[row * stride..(row + 1) * stride].swap_with_slice(&mut bottom[..stride]);
+    }
+}
+
+/// How a captured (logical) frame maps back onto the panel's native pixels.
+/// wl_output transforms rotate counter-clockwise.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rotation {
+    None,
+    Ccw90,
+    Half,
+    Cw90,
+}
+
+impl Rotation {
+    fn from_transform(transform: wl_output::Transform) -> Result<Self> {
+        Ok(match transform {
+            wl_output::Transform::Normal => Self::None,
+            wl_output::Transform::_90 => Self::Ccw90,
+            wl_output::Transform::_180 => Self::Half,
+            wl_output::Transform::_270 => Self::Cw90,
+            _ => bail!("Flipped output transforms are not supported for desktop capture"),
+        })
+    }
+
+    fn swaps_axes(self) -> bool {
+        matches!(self, Self::Ccw90 | Self::Cw90)
+    }
+}
+
+/// Rotates a 4-byte-per-pixel frame of `width`x`height` into `dst`, which is
+/// tightly packed in the panel's native orientation.
+fn rotate_pixels(
+    src: &[u8],
+    src_stride: usize,
+    width: usize,
+    height: usize,
+    dst: &mut [u8],
+    rotation: Rotation,
+) {
+    const TILE: usize = 64;
+    let dst_width = if rotation.swaps_axes() { height } else { width };
+    let dst_stride = dst_width * 4;
+    for tile_y in (0..height).step_by(TILE) {
+        for tile_x in (0..width).step_by(TILE) {
+            for y in tile_y..(tile_y + TILE).min(height) {
+                let row = &src[y * src_stride..y * src_stride + width * 4];
+                for x in tile_x..(tile_x + TILE).min(width) {
+                    let (px, py) = match rotation {
+                        Rotation::None => (x, y),
+                        Rotation::Ccw90 => (y, width - 1 - x),
+                        Rotation::Cw90 => (height - 1 - y, x),
+                        Rotation::Half => (width - 1 - x, height - 1 - y),
+                    };
+                    let at = py * dst_stride + px * 4;
+                    dst[at..at + 4].copy_from_slice(&row[x * 4..x * 4 + 4]);
+                }
+            }
+        }
     }
 }
 
@@ -622,11 +741,6 @@ impl Dispatch<wl_output::WlOutput, u32> for State {
                     {
                         state.error = Some("Owned output mode changed during playback".into());
                     }
-                }
-                wl_output::Event::Geometry { transform, .. }
-                    if transform != WEnum::Value(wl_output::Transform::Normal) =>
-                {
-                    state.error = Some("Owned output rotation changed during playback".into())
                 }
                 _ => {}
             }
@@ -920,5 +1034,50 @@ mod tests {
         let mut pixels = [1, 2, 3, 0, 4, 5, 6, 0, 7, 8, 9, 0];
         flip_rows(&mut pixels, 4, 3);
         assert_eq!(pixels, [7, 8, 9, 0, 4, 5, 6, 0, 1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn rotates_logical_frames_back_to_panel_orientation() {
+        // 3x2 logical frame, one pixel per value: a b c / d e f
+        let px = |v: u8| [v, v, v, 0];
+        let src: Vec<u8> = [1, 2, 3, 4, 5, 6].iter().flat_map(|&v| px(v)).collect();
+        let read = |dst: &[u8]| dst.chunks(4).map(|p| p[0]).collect::<Vec<_>>();
+        let mut dst = vec![0; 24];
+        // transform 90 rotates content counter-clockwise: c f / b e / a d
+        rotate_pixels(&src, 12, 3, 2, &mut dst, Rotation::Ccw90);
+        assert_eq!(read(&dst), [3, 6, 2, 5, 1, 4]);
+        // transform 270 rotates clockwise: d a / e b / f c
+        rotate_pixels(&src, 12, 3, 2, &mut dst, Rotation::Cw90);
+        assert_eq!(read(&dst), [4, 1, 5, 2, 6, 3]);
+        rotate_pixels(&src, 12, 3, 2, &mut dst, Rotation::Half);
+        assert_eq!(read(&dst), [6, 5, 4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn maps_rotated_damage_to_panel_coordinates() {
+        let spec = BufferSpec {
+            width: 3,
+            height: 2,
+            stride: 12,
+            format: wl_shm::Format::Xrgb8888,
+        };
+        // Logical pixel (2, 0) ends up at panel (0, 0) for Ccw90 and at (1, 2) for Cw90.
+        for (rotation, expected) in [
+            (Rotation::Ccw90, [0, 0, 1, 1]),
+            (Rotation::Cw90, [1, 2, 2, 3]),
+        ] {
+            let mut state = State::new(Mode {
+                width: 2,
+                height: 3,
+                refresh_hz: 60,
+            });
+            state.rotation = rotation;
+            state.buffer_spec = Some(spec);
+            state.capture_damage(2, 0, 1, 1).unwrap();
+            assert_eq!(
+                state.pending_damage,
+                crate::frame::FrameDamage::Rectangle(expected)
+            );
+        }
     }
 }
