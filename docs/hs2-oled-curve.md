@@ -33,16 +33,18 @@ For all three features:
 
 ## Installing the fork
 
-The packages listed in the README install upstream code without these features.
+The packages listed in the README install upstream code without these features. Build the fork before you remove the upstream package, so that the upstream daemon keeps controlling fans and pump during the build. The steps follow [Building and installing from source](building-from-source.md):
 
-1. Remove any upstream package first, so that a package update cannot replace the fork's binaries.
-2. Build and install the fork with [Building and installing from source](building-from-source.md). In its first step, clone this fork instead of `sgtaziz/lian-li-linux`:
+1. Run that guide's steps 1-3: clone, install the dependencies and build. In step 1, clone this fork instead of `sgtaziz/lian-li-linux`:
 
    ```bash
    git clone --recurse-submodules https://github.com/Str-Ale/lian-li-linux.git && cd lian-li-linux
    ```
 
-3. Install the two helper tools from the repository root. They are not part of the Cargo build:
+2. Remove the upstream package, so that a package update cannot replace the fork's binaries. Removing it can stop the running daemon, as Fedora's package does with the system service. Fans and pump then keep their last speed until the fork's daemon runs, so go on with the next steps right away.
+3. Run that guide's steps 4-6: udev rules, binaries and service units, desktop entry.
+4. If a daemon is still running, restart it so that it uses the fork's binary: `systemctl --user restart lianli-daemon` for the user service, or `sudo systemctl restart lianli-daemon-system` for the system service. If none is running, enable one as that guide's step 5 says. For desktop mode, also restart the session helper with `systemctl --user restart lianli-session`. If the GUI is open or in the tray, quit it and open it again.
+5. Install the two helper tools from the repository root. They are not part of the Cargo build:
 
    ```bash
    sudo install -Dm755 tools/hs2-3d-import/hs2_3d_import.py /usr/local/bin/hs2-3d-import
