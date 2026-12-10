@@ -1,3 +1,4 @@
+use crate::ui_text::{text, PublicFailure};
 use anyhow::{ensure, Context, Result};
 use lianli_shared::config::AppConfig;
 use lianli_shared::media::MediaType;
@@ -38,9 +39,6 @@ pub struct StateSnapshot {
     source_uid: u32,
     source_namespace: (u64, u64),
     source_config_path: PathBuf,
-    /// The first state file, relative to the config directory, that still holds
-    /// a pre-release `"type": "theme3d"` entry.
-    pre_release_3d_theme: Option<PathBuf>,
 }
 
 pub struct PreparedState {
@@ -58,6 +56,38 @@ pub struct StateSummary {
     pub asset_references: usize,
     pub issue_count: usize,
     pub issues: Vec<String>,
+    /// The first state file, relative to the config directory, that still holds
+    /// a pre-release `"type": "theme3d"` entry.
+    #[serde(default)]
+    pub pre_release_3d_theme: Option<PathBuf>,
+}
+
+impl StateSummary {
+    /// Pre-release builds saved a 3D theme as a `"type": "theme3d"` entry whose
+    /// path names the theme's theme.json. A transfer would copy that file alone,
+    /// while daemons migrate the entry on load to the video beside it, so such
+    /// state must not be carried to another account.
+    pub(crate) fn reject_pre_release_3d_themes(&self, config: &Path) -> Result<()> {
+        let Some(file) = &self.pre_release_3d_theme else {
+            return Ok(());
+        };
+        let path = config
+            .parent()
+            .context("Configuration has no parent directory")?
+            .join(file);
+        let failure = if file.parent() == Some(Path::new("profiles")) {
+            PublicFailure::new(
+                text("control.switch.preRelease3dProfile", "A saved profile of the current mode still holds a 3D theme entry saved by a pre-release build. Re-save or delete that profile, then try again. The journal for lianli-control-switch.service names the file."),
+                format!("{} still holds a 3D theme entry saved by a pre-release build. Re-save or delete that profile, then try again", path.display()),
+            )
+        } else {
+            PublicFailure::new(
+                text("control.switch.preRelease3dSettings", "The current mode's saved settings still hold a 3D theme entry saved by a pre-release build. Open the LCD page, make any change and save it, then try again."),
+                format!("{} still holds a 3D theme entry saved by a pre-release build. Open the LCD page in the GUI, make any change and save it, then try again", path.display()),
+            )
+        };
+        Err(failure.into())
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -210,6 +240,7 @@ impl StateSnapshot {
             asset_references: 0,
             issue_count: 0,
             issues: Vec::new(),
+            pre_release_3d_theme: None,
         };
         validate_dependency_input(&config.lcds, &templates).map_err(anyhow::Error::msg)?;
         for (_, profile) in &profiles {
@@ -234,7 +265,7 @@ impl StateSnapshot {
                 working_directory,
             )?;
         }
-        let pre_release_3d_theme = std::iter::once((Path::new(name), &config.lcds))
+        summary.pre_release_3d_theme = std::iter::once((Path::new(name), &config.lcds))
             .chain(
                 profiles
                     .iter()
@@ -273,29 +304,12 @@ impl StateSnapshot {
             source_uid,
             source_namespace,
             source_config_path: config_path.clone(),
-            pre_release_3d_theme,
         })
     }
 
-    /// Pre-release builds saved a 3D theme as a `"type": "theme3d"` entry whose
-    /// path names the theme's theme.json. A transfer would copy that file alone,
-    /// while daemons migrate the entry on load to the video beside it, so such
-    /// state must not be carried to another account.
     pub(crate) fn reject_pre_release_3d_themes(&self) -> Result<()> {
-        let Some(file) = &self.pre_release_3d_theme else {
-            return Ok(());
-        };
-        let path = self.config_directory.join(file);
-        if file.parent() == Some(Path::new("profiles")) {
-            anyhow::bail!(
-                "{} still holds a 3D theme entry saved by a pre-release build. Re-save or delete that profile, then try again",
-                path.display()
-            );
-        }
-        anyhow::bail!(
-            "{} still holds a 3D theme entry saved by a pre-release build. Open the LCD page in the GUI, make any change and save it, then try again",
-            path.display()
-        )
+        self.summary
+            .reject_pre_release_3d_themes(&self.source_config_path)
     }
 
     /// Copies sources under the snapshot's account and namespace. A privileged
@@ -906,5 +920,44 @@ mod tests {
         );
         assert_eq!(control.copied_bytes(), 0);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
+    }
+
+    #[test]
+    fn preflight_summaries_flag_pre_release_3d_themes_without_publishing_their_file() {
+        for (file, key) in [
+            ("config.json", "control.switch.preRelease3dSettings"),
+            (
+                "profiles/Quiet gaming.json",
+                "control.switch.preRelease3dProfile",
+            ),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let config = root.path().join("config.json");
+            fs::write(&config, b"{}").unwrap();
+            fs::create_dir(root.path().join("profiles")).unwrap();
+            let lcds =
+                json!([{"index": 0, "type": "theme3d", "path": "3d-themes/3D9tech/theme.json"}]);
+            let saved = if file == "config.json" {
+                json!({"lcds": lcds})
+            } else {
+                json!({"name": "Quiet gaming", "device_id": "offline", "lcds": lcds})
+            };
+            fs::write(root.path().join(file), serde_json::to_vec(&saved).unwrap()).unwrap();
+            let summary = StateSnapshot::read(&config, root.path()).unwrap().summary;
+            // Destination preflight hands the summary to the privileged switch as JSON.
+            let summary: StateSummary =
+                serde_json::from_slice(&serde_json::to_vec(&summary).unwrap()).unwrap();
+            let error = summary.reject_pre_release_3d_themes(&config).unwrap_err();
+            let detail = format!(
+                "{} still holds a 3D theme entry saved by a pre-release build.",
+                root.path().join(file).display()
+            );
+            assert!(error.to_string().starts_with(&detail), "{error}");
+            let public = crate::ui_text::public_failure(&error).unwrap();
+            assert_eq!(public.ui.unwrap().key, key);
+            for private in [root.path().to_str().unwrap(), "config.json", "Quiet"] {
+                assert!(!public.english.contains(private), "{}", public.english);
+            }
+        }
     }
 }

@@ -342,6 +342,11 @@ pub(crate) fn execute_for(
         !carry || source_state.state.is_some(),
         "Save current settings before carrying them to another service account"
     );
+    if carry {
+        if let Some(state) = &source_state.state {
+            state.reject_pre_release_3d_themes(&source_state.config_path)?;
+        }
+    }
     let source_checked = crate::saved_state::check(source, &source_state, false)?;
     let destination_checked = crate::saved_state::check(destination, &destination_state, !carry)?;
     let mut random = [0u8; 16];

@@ -33,6 +33,10 @@ const messages: typeof en = {
       "服务切换失败。请在“安装检查”中重新检查。如有待恢复的切换，请选择“恢复中断的切换”。详情请查看 lianli-control-switch.service 或 lianli-control-recovery.service 的日志。",
     alreadyRunning: "另一个服务切换正在进行",
     actionRunning: "另一个服务操作正在进行",
+    preRelease3dSettings:
+      "当前模式已保存的设置中仍有由预发布版本保存的 3D 主题条目。请打开 LCD 页面，进行任意更改并保存，然后重试。",
+    preRelease3dProfile:
+      "当前模式的一个已保存配置文件中仍有由预发布版本保存的 3D 主题条目。请重新保存或删除该配置文件，然后重试。lianli-control-switch.service 的日志中写明了是哪个文件。",
   },
   route: {
     unsupportedContainer: "此容器中无法访问主机服务",

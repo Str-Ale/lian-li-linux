@@ -32,6 +32,10 @@ export default {
       "Service switch failed. Recheck Installation Health. If recovery is pending, choose Recover switch. See the journal for lianli-control-switch.service or lianli-control-recovery.service.",
     alreadyRunning: "Another service switch is running",
     actionRunning: "Another service action is running",
+    preRelease3dSettings:
+      "The current mode's saved settings still hold a 3D theme entry saved by a pre-release build. Open the LCD page, make any change and save it, then try again.",
+    preRelease3dProfile:
+      "A saved profile of the current mode still holds a 3D theme entry saved by a pre-release build. Re-save or delete that profile, then try again. The journal for lianli-control-switch.service names the file.",
   },
   route: {
     unsupportedContainer: "Host service access is unavailable in this container",

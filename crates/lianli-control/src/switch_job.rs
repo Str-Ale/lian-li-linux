@@ -1,5 +1,5 @@
 use crate::account::Account;
-use crate::ui_text::{bounded, keyed, text};
+use crate::ui_text::{bounded, keyed, public_failure, text};
 use anyhow::{ensure, Context, Result};
 use lianli_shared::installation::InstallationContext;
 use lianli_shared::services::{ServiceChangeRequest, ServiceOperationStatus};
@@ -435,7 +435,7 @@ fn run_at(
     // Public progress contains no paths or private configuration details from failures.
     let message = match &result {
         Ok(message) => message.clone(),
-        Err(_) => text("control.switch.failed", "Service switch failed. Recheck Installation Health. If recovery is pending, choose Recover switch. See the journal for lianli-control-switch.service or lianli-control-recovery.service."),
+        Err(error) => public_failure(error).unwrap_or_else(|| text("control.switch.failed", "Service switch failed. Recheck Installation Health. If recovery is pending, choose Recover switch. See the journal for lianli-control-switch.service or lianli-control-recovery.service.")),
     };
     (record.status.message, record.status.message_ui) = bounded(message);
     store
@@ -538,6 +538,47 @@ mod tests {
         assert_eq!(failed.status.success, Some(false));
         assert!(!failed.status.message.contains("secret"));
         assert!(failed.updated_at_ms > 0);
+    }
+
+    #[test]
+    fn only_an_outermost_public_failure_replaces_the_redacted_failure_text() {
+        use lianli_shared::ui_message::UiError;
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("progress");
+        let uid = unsafe { libc::geteuid() };
+        let request = ServiceChangeRequest::Switch {
+            scope: ServiceScope::System,
+            carry_settings: true,
+        };
+        let refusal = || {
+            crate::ui_text::PublicFailure::new(
+                text("control.switch.preRelease3dSettings", "Save the settings."),
+                "/home/private/config.json needs a save",
+            )
+        };
+        let error = run_at(&path, uid, 1000, ID, request, |_| Err(refusal().into())).unwrap_err();
+        assert_eq!(error.to_string(), "/home/private/config.json needs a save");
+        let status = read_at(&path, uid).unwrap().unwrap().status;
+        assert_eq!(status.success, Some(false));
+        assert_eq!(status.message, "Save the settings.");
+        assert_eq!(
+            status.message_ui.unwrap().key,
+            "control.switch.preRelease3dSettings"
+        );
+        for failure in [
+            anyhow::Error::new(refusal()).context("The switch failed. Recovery remains pending"),
+            UiError::new(
+                UiMessage::new("control.serviceAction.dispatchFailed")
+                    .param("error", "/home/private/unit"),
+                "The action was not retried: /home/private/unit",
+            )
+            .into(),
+        ] {
+            run_at(&path, uid, 1000, ID, request, |_| Err(failure)).unwrap_err();
+            let status = read_at(&path, uid).unwrap().unwrap().status;
+            assert_eq!(status.message_ui.unwrap().key, "control.switch.failed");
+            assert!(!status.message.contains("private"));
+        }
     }
 
     #[test]

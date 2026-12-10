@@ -35,6 +35,10 @@ const messages: typeof en = {
       "Falló el cambio de servicio. Vuelve a comprobar el Estado de la instalación. Si hay una recuperación pendiente, elige Recuperar cambio. Revisa el journal de lianli-control-switch.service o lianli-control-recovery.service.",
     alreadyRunning: "Hay otro cambio de servicio en curso",
     actionRunning: "Hay otra acción de servicio en curso",
+    preRelease3dSettings:
+      "La configuración guardada del modo actual todavía contiene una entrada de tema 3D guardada por una versión preliminar. Abre la página LCD, haz cualquier cambio, guárdalo y luego vuelve a intentarlo.",
+    preRelease3dProfile:
+      "Un perfil guardado del modo actual todavía contiene una entrada de tema 3D guardada por una versión preliminar. Vuelve a guardar o elimina ese perfil y luego vuelve a intentarlo. El journal de lianli-control-switch.service indica cuál es el archivo.",
   },
   route: {
     unsupportedContainer: "El acceso a los servicios del anfitrión no está disponible en este contenedor",
