@@ -1,5 +1,6 @@
 use super::core::SharedTransport;
 use crate::crypto::PacketBuilder;
+use lianli_transport::usb::IncompleteWrite;
 use parking_lot::Mutex;
 use std::time::{Duration, Instant};
 use tracing::{debug, info, warn};
@@ -67,17 +68,29 @@ pub fn hide_frames_params(ranges: &[[u32; 2]]) -> [u8; 32] {
     params
 }
 
-/// A failed overlay must never stop the video, so the batch is abandoned
-/// instead of returning the error. Batches come about once a second, so
-/// `failing` limits the log to the first failure and the recovery.
+/// An overlay that sent nothing is dropped so the video continues. Batches
+/// come about once a second, so `failing` limits that log to the first
+/// failure and the recovery. A packet the panel may hold part of is returned
+/// as an error instead, because nothing may follow it on the stream.
 pub(crate) fn send_overlay_packets(
     packets: &[Vec<u8>],
     failing: &mut bool,
-    mut send: impl FnMut(&[u8]) -> anyhow::Result<()>,
-) -> usize {
+    mut send: impl FnMut(&[u8]) -> Result<(), IncompleteWrite>,
+) -> anyhow::Result<usize> {
     for (sent, packet) in packets.iter().enumerate() {
-        if let Err(error) = send(packet) {
+        if let Err(failure) = send(packet) {
             let total = packets.len();
+            if !failure.sent_nothing {
+                let error = anyhow::Error::from(failure.error).context(format!(
+                    "LCD overlay packet {} of {total} stopped after {} of {} bytes",
+                    sent + 1,
+                    failure.written,
+                    packet.len()
+                ));
+                warn!("{error:#}; the panel may hold part of it, so the stream stops");
+                return Err(error);
+            }
+            let error = failure.error;
             if std::mem::replace(failing, true) {
                 debug!(
                     "LCD overlay write still failing after {sent} of {total} packets: {error:#}"
@@ -87,13 +100,13 @@ pub(crate) fn send_overlay_packets(
                     "LCD overlay write failed after {sent} of {total} packets; overlays are skipped until a write succeeds: {error:#}"
                 );
             }
-            return sent;
+            return Ok(sent);
         }
     }
     if std::mem::take(failing) {
         info!("LCD overlay writes recovered");
     }
-    packets.len()
+    Ok(packets.len())
 }
 
 /// Queues overlay PNGs for the stream thread to send between H.264 chunks.
@@ -207,15 +220,46 @@ mod tests {
         assert!(none[8..].iter().all(|b| *b == 0));
     }
 
+    fn sent_nothing() -> IncompleteWrite {
+        IncompleteWrite {
+            written: 0,
+            sent_nothing: true,
+            error: rusb::Error::Timeout.into(),
+        }
+    }
+
     #[test]
-    fn failed_overlay_write_stops_batch_without_error() {
+    fn overlay_that_sent_nothing_is_dropped_without_error() {
         let mut sent = Vec::new();
         let n = send_overlay_packets(&[vec![1], vec![2]], &mut false, |p| {
             sent.push(p.to_vec());
-            anyhow::bail!("timeout")
-        });
+            Err(sent_nothing())
+        })
+        .unwrap();
         assert_eq!(n, 0);
         assert_eq!(sent, vec![vec![1]]);
+    }
+
+    #[test]
+    fn overlay_cut_off_part_way_ends_the_batch_with_its_error() {
+        let mut sent = Vec::new();
+        let error = send_overlay_packets(&[vec![1], vec![2], vec![3]], &mut false, |p| {
+            sent.push(p.to_vec());
+            if p == [2] {
+                return Err(IncompleteWrite {
+                    written: 1,
+                    sent_nothing: false,
+                    error: rusb::Error::Timeout.into(),
+                });
+            }
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(sent, vec![vec![1], vec![2]]);
+        assert!(matches!(
+            error.downcast_ref::<lianli_transport::TransportError>(),
+            Some(lianli_transport::TransportError::Usb(rusb::Error::Timeout))
+        ));
     }
 
     fn logs_of(run: impl FnOnce()) -> String {
@@ -247,15 +291,14 @@ mod tests {
         let mut failing = false;
         let failing_logs = logs_of(|| {
             for _ in 0..3 {
-                send_overlay_packets(&[vec![1], vec![2]], &mut failing, |_| {
-                    anyhow::bail!("timeout")
-                });
+                send_overlay_packets(&[vec![1], vec![2]], &mut failing, |_| Err(sent_nothing()))
+                    .unwrap();
             }
         });
         assert_eq!(failing_logs.matches("WARN").count(), 1, "{failing_logs}");
         let recovered_logs = logs_of(|| {
             for _ in 0..2 {
-                send_overlay_packets(&[vec![1], vec![2]], &mut failing, |_| Ok(()));
+                send_overlay_packets(&[vec![1], vec![2]], &mut failing, |_| Ok(())).unwrap();
             }
         });
         assert_eq!(

@@ -7,7 +7,7 @@ use crate::crypto::{
 };
 use anyhow::{bail, Context, Result};
 use lianli_shared::screen::ScreenInfo;
-use lianli_transport::usb::{RusbBulk, EP_IN, EP_OUT};
+use lianli_transport::usb::{IncompleteWrite, RusbBulk, EP_IN, EP_OUT};
 use lianli_transport::UsbContext;
 use parking_lot::{Mutex, MutexGuard};
 use rusb::Device;
@@ -1271,7 +1271,7 @@ impl WinUsbLcdCore {
         self.note_write_success();
         if let Some(level) = resp.as_deref().and_then(buffer_level) {
             if level > 3 {
-                self.wait_buffer(2, None);
+                self.wait_buffer(2, None)?;
             }
         }
         Ok(())
@@ -1384,7 +1384,12 @@ impl WinUsbLcdCore {
 
     /// Poll QueryBlock at the vendor cadence, with a total wait bound.
     /// Returns the last observed level; callers must check the threshold.
-    pub(crate) fn wait_buffer(&mut self, threshold: u8, stop: Option<&AtomicBool>) -> Option<u8> {
+    /// Fails only when an overlay sent between polls interrupted the stream.
+    pub(crate) fn wait_buffer(
+        &mut self,
+        threshold: u8,
+        stop: Option<&AtomicBool>,
+    ) -> Result<Option<u8>> {
         let mut iter = 0u32;
         let mut last = None;
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -1392,26 +1397,26 @@ impl WinUsbLcdCore {
             if lianli_transport::usb::shutting_down()
                 || stop.is_some_and(|stop| stop.load(Ordering::Relaxed))
             {
-                return last;
+                return Ok(last);
             }
             if iter >= WAIT_BUFFER_NO_STOP_CAP || Instant::now() >= deadline {
                 debug!("Buffer wait capped after {} polls", WAIT_BUFFER_NO_STOP_CAP);
-                return last;
+                return Ok(last);
             }
             iter += 1;
             match self.query_buffer_level() {
-                Some(level) if level <= threshold => return Some(level),
+                Some(level) if level <= threshold => return Ok(Some(level)),
                 Some(level) => {
                     last = Some(level);
                     if self.transport.is_streaming() {
-                        self.flush_overlay();
+                        self.flush_overlay()?;
                         self.query_stream_telemetry(level);
                     }
                     std::thread::sleep(WAIT_BUFFER_POLL)
                 }
                 None => {
                     debug!("Buffer wait aborted (no response)");
-                    return last;
+                    return Ok(last);
                 }
             }
         }
@@ -1476,21 +1481,38 @@ impl WinUsbLcdCore {
     /// Overlays skip the buffer-level gate of deferred control commands (see
     /// `OVERLAY_MIN_GAP`). Only the stream thread calls this, between chunks
     /// and between QueryBlock polls while the buffer drains.
-    fn flush_overlay(&mut self) {
+    fn flush_overlay(&mut self) -> Result<()> {
         let Some(packets) = self.transport.take_due_overlay(Instant::now()) else {
-            return;
+            return Ok(());
         };
-        let mut failing = self.overlay_failing;
-        send_overlay_packets(&packets, &mut failing, |packet| {
-            self.send_overlay_packet(packet)
-        });
-        self.overlay_failing = failing;
+        let (link, timeout) = (&self.transport, self.write_timeout);
+        write_overlay_batch(
+            &mut self.playback,
+            &mut self.overlay_failing,
+            &packets,
+            |packet| Self::send_overlay_packet(link, packet, timeout),
+        )
     }
 
     /// One guard across write, reply read and flush, as in `send_deferred`.
-    fn send_overlay_packet(&self, packet: &[u8]) -> Result<()> {
-        let bulk = self.transport.lock();
-        bulk.write_full(packet, self.write_timeout)?;
+    fn send_overlay_packet(
+        link: &LcdLink,
+        packet: &[u8],
+        timeout: Duration,
+    ) -> Result<(), IncompleteWrite> {
+        let bulk = link.lock();
+        // Shutdown refuses a packet that has not started, but one that has is
+        // finished even if shutdown starts between short writes.
+        if lianli_transport::usb::shutting_down() {
+            return Err(IncompleteWrite {
+                written: 0,
+                sent_nothing: true,
+                error: rusb::Error::Interrupted.into(),
+            });
+        }
+        lianli_transport::usb::with_teardown_io(timeout, || {
+            bulk.write_full_counted(packet, timeout)
+        })?;
         let mut reply = [0u8; 512];
         if let Err(error) = bulk.read(&mut reply, OVERLAY_REPLY_WAIT) {
             debug!("No reply to LCD overlay packet: {error}");
@@ -1632,12 +1654,12 @@ impl WinUsbLcdCore {
             .context("LCD buffer feedback unavailable or truncated; stopping H.264 playback")?;
         if level > 3 {
             level = self
-                .wait_buffer(2, Some(stop))
+                .wait_buffer(2, Some(stop))?
                 .filter(|level| *level <= 2)
                 .context("LCD buffer did not drain; stopping H.264 playback")?;
         }
         self.flush_pending_control(Some(level));
-        self.flush_overlay();
+        self.flush_overlay()?;
         self.query_stream_telemetry(level);
         Ok(())
     }
@@ -1939,6 +1961,20 @@ fn tag_interrupted(error: anyhow::Error) -> anyhow::Error {
     } else {
         error
     }
+}
+
+/// An overlay batch is a playback write, so a packet the panel may hold part
+/// of latches the stream as interrupted, as a failed chunk does. A dropped
+/// batch sent nothing and leaves the stream as it was.
+fn write_overlay_batch(
+    playback: &mut PlaybackState,
+    failing: &mut bool,
+    packets: &[Vec<u8>],
+    send: impl FnMut(&[u8]) -> Result<(), IncompleteWrite>,
+) -> Result<()> {
+    playback
+        .write(|| send_overlay_packets(packets, failing, send).map(drop))
+        .map_err(tag_interrupted)
 }
 
 fn parse_local_player_state(reply: &[u8]) -> Option<bool> {
@@ -2445,5 +2481,87 @@ mod local_player_tests {
         reply[0] = CMD_QUERY_BLOCK;
         reply[8] = 1;
         assert_eq!(parse_local_player_state(&reply), None);
+    }
+}
+
+#[cfg(test)]
+mod overlay_interruption_tests {
+    use super::*;
+
+    fn overlay() -> Vec<Vec<u8>> {
+        vec![b"frame rate".to_vec(), b"png".to_vec()]
+    }
+
+    #[test]
+    fn overlay_that_sent_nothing_leaves_the_stream_playing() {
+        let mut playback = PlaybackState::default();
+        let mut delivered = Vec::new();
+        playback
+            .write(|| {
+                delivered.push("chunk 1");
+                Ok(())
+            })
+            .unwrap();
+        let mut failing = false;
+        write_overlay_batch(&mut playback, &mut failing, &overlay(), |_| {
+            Err(IncompleteWrite {
+                written: 0,
+                sent_nothing: true,
+                error: rusb::Error::Timeout.into(),
+            })
+        })
+        .unwrap();
+        assert!(failing);
+        playback
+            .write(|| {
+                delivered.push("chunk 2");
+                Ok(())
+            })
+            .unwrap();
+        playback
+            .stop(|| {
+                delivered.push("stop");
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(delivered, ["chunk 1", "chunk 2", "stop"]);
+    }
+
+    #[test]
+    fn overlay_cut_off_part_way_interrupts_the_stream_like_a_failed_chunk() {
+        let mut playback = PlaybackState::default();
+        let mut delivered = Vec::new();
+        playback
+            .write(|| {
+                delivered.push("chunk 1");
+                Ok(())
+            })
+            .unwrap();
+        let error = write_overlay_batch(&mut playback, &mut false, &overlay(), |packet| {
+            if packet == b"png" {
+                delivered.push("part of png");
+                return Err(IncompleteWrite {
+                    written: 2,
+                    sent_nothing: false,
+                    error: rusb::Error::Timeout.into(),
+                });
+            }
+            delivered.push("frame rate");
+            Ok(())
+        })
+        .unwrap_err();
+        assert!(error.is::<LcdTransferInterrupted>(), "{error:#}");
+        let next_chunk = playback.write(|| {
+            delivered.push("chunk 2");
+            Ok(())
+        });
+        assert!(next_chunk.unwrap_err().is::<LcdTransferInterrupted>());
+        assert!(playback
+            .stop(|| {
+                delivered.push("stop");
+                Ok(())
+            })
+            .is_err());
+        assert_eq!(delivered, ["chunk 1", "frame rate", "part of png"]);
     }
 }
