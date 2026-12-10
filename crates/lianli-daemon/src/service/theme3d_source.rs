@@ -1,6 +1,7 @@
 use super::runtime::{FrameSource, LcdBackend};
 use lianli_devices::winusb::lcd::{hide_frames_params, OverlayPusher, SharedTransport};
 use lianli_media::Theme3dAsset;
+use lianli_shared::screen::ScreenInfo;
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -9,7 +10,6 @@ use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
 const OVERLAY_INTERVAL: Duration = Duration::from_secs(1);
-const OVERLAY_FPS: u8 = 25;
 const NO_HIDDEN_FRAMES: [u8; 32] = [0; 32];
 const NEEDS_HS2: &str = "3D themes need the HydroShift II OLED Curve";
 
@@ -44,6 +44,20 @@ impl OverlayStop {
     }
 }
 
+/// Unparks the worker so it sees the stop now rather than after its interval wait.
+fn stop_overlay(stop: &OverlayStop, overlay: Option<&JoinHandle<()>>) {
+    stop.request();
+    if let Some(overlay) = overlay {
+        overlay.thread().unpark();
+    }
+}
+
+/// The FrameRate sent with each overlay must match the rate the stream set.
+fn overlay_fps(theme_fps: f32) -> u8 {
+    let max_fps = ScreenInfo::HYDROSHIFT2_OLED_CURVE.max_fps as f32;
+    theme_fps.round().clamp(1.0, max_fps) as u8
+}
+
 /// Streams a 3D theme's video untouched and overlays its sensor values once a second.
 pub(super) struct Theme3dSource {
     asset: Arc<Theme3dAsset>,
@@ -67,7 +81,7 @@ impl Theme3dSource {
     fn spawn_overlay(&self, transport: SharedTransport) -> std::io::Result<JoinHandle<()>> {
         let asset = Arc::clone(&self.asset);
         let stop = Arc::clone(&self.stop);
-        let mut pusher = OverlayPusher::new(transport, OVERLAY_FPS);
+        let mut pusher = OverlayPusher::new(transport, overlay_fps(self.asset.fps()));
         thread::Builder::new()
             .name("lcd-3d-overlay".into())
             .spawn(move || {
@@ -84,10 +98,7 @@ impl Theme3dSource {
 
 impl FrameSource for Theme3dSource {
     fn request_stop(&mut self) {
-        self.stop.request();
-        if let Some(overlay) = &self.overlay {
-            overlay.thread().unpark();
-        }
+        stop_overlay(&self.stop, self.overlay.as_ref());
         if let Some(transport) = &self.transport {
             transport.set_hide_frames(NO_HIDDEN_FRAMES);
         }
@@ -116,6 +127,9 @@ impl FrameSource for Theme3dSource {
             self.asset.fps(),
         )?;
         self.started = true;
+        if !self.asset.has_overlay() {
+            return Ok(());
+        }
         match self.spawn_overlay(transport) {
             Ok(overlay) => self.overlay = Some(overlay),
             Err(error) => {
@@ -134,11 +148,10 @@ impl Drop for Theme3dSource {
     fn drop(&mut self) {
         // Hide frames are reset only in request_stop. A retired source is
         // dropped on the retirement worker, after the next source set its own.
-        self.stop.request();
+        stop_overlay(&self.stop, self.overlay.as_ref());
         let Some(overlay) = self.overlay.take() else {
             return;
         };
-        overlay.thread().unpark();
         let deadline = Instant::now() + Duration::from_millis(100);
         while !overlay.is_finished() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(5));
@@ -335,29 +348,44 @@ mod tests {
     }
 
     #[test]
-    fn stop_returns_within_one_interval() {
-        let stop = Arc::new(AtomicBool::new(false));
-        let (ticked, ticks) = std::sync::mpsc::channel();
+    fn stop_wakes_the_worker_long_before_its_interval_ends() {
+        let stop = Arc::new(OverlayStop::default());
+        let (pushed, pushes) = std::sync::mpsc::channel();
         let worker = {
             let stop = Arc::clone(&stop);
             thread::spawn(move || {
                 run_overlay_loop(
-                    Duration::from_millis(200),
-                    &stop,
-                    || {
-                        let _ = ticked.send(());
-                        vec![Some(58.0)]
-                    },
+                    Duration::from_secs(10),
+                    &stop.requested,
+                    || vec![Some(58.0)],
                     |_| Ok(vec![1]),
-                    |_| Ok(()),
+                    |_| {
+                        let _ = pushed.send(());
+                        Ok(())
+                    },
                 )
             })
         };
-        ticks.recv_timeout(Duration::from_secs(5)).unwrap();
+        pushes.recv_timeout(Duration::from_secs(5)).unwrap();
+        // The push is the last step before the interval wait; let the worker park.
+        thread::sleep(Duration::from_millis(100));
         let stopped_at = Instant::now();
-        stop.store(true, Ordering::Release);
-        worker.thread().unpark();
+        stop_overlay(&stop, Some(&worker));
+        while !worker.is_finished() && stopped_at.elapsed() < Duration::from_secs(1) {
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            worker.is_finished(),
+            "overlay worker still waiting 1 s after stop"
+        );
         worker.join().unwrap();
-        assert!(stopped_at.elapsed() < Duration::from_millis(400));
+    }
+
+    #[test]
+    fn overlay_frame_rate_is_the_clamped_stream_rate() {
+        assert_eq!(overlay_fps(25.0), 25);
+        assert_eq!(overlay_fps(29.97), 30);
+        assert_eq!(overlay_fps(0.2), 1);
+        assert_eq!(overlay_fps(144.0), 60);
     }
 }

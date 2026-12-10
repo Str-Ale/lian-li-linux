@@ -464,11 +464,18 @@ def default_dest():
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--source", required=True, help="hydroshift-ii-oled-curve directory")
-    ap.add_argument("--dest", type=Path, default=default_dest())
+    ap.add_argument("--dest", type=Path, default=default_dest(),
+                    help="theme library to write to (default: %(default)s)")
     args = ap.parse_args(argv)
+    template_dir = Path(args.source, "template")
+    templates = sorted(template_dir.glob("3D*.template"))
+    if not templates:
+        print(f"no 3D*.template files under {template_dir}; "
+              "--source must be L-Connect's hydroshift-ii-oled-curve folder", file=sys.stderr)
+        return 1
     args.dest.mkdir(parents=True, exist_ok=True)
     imported = 0
-    for template in sorted(Path(args.source, "template").glob("3D*.template")):
+    for template in templates:
         try:
             manifest = import_theme(template, args.source, args.dest)
         except Exception as e:

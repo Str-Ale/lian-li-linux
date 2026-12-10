@@ -29,6 +29,18 @@ def test_rotation_helpers():
     assert rot_rect(118, 87, 484, 287) == (1080 - 87 - 287, 118, 287, 484)
 
 
+@pytest.mark.parametrize("with_template_dir", [False, True])
+def test_source_without_templates_fails_clearly(tmp_path, capsys, with_template_dir):
+    source = tmp_path / "wrong-folder"
+    source.mkdir()
+    if with_template_dir:
+        (source / "template").mkdir()
+    dest = tmp_path / "themes"
+    assert main(["--source", str(source), "--dest", str(dest)]) == 1
+    assert f"no 3D*.template files under {source / 'template'}" in capsys.readouterr().err
+    assert not dest.exists()
+
+
 def test_imports_all_video_themes(library):
     ids = sorted(p.name for p in library.iterdir())
     assert len(ids) == 15 and "3D2" not in ids and "3D4" not in ids

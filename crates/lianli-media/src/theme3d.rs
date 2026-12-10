@@ -342,6 +342,10 @@ impl Theme3dAsset {
         &self.hide_ranges
     }
 
+    pub fn has_overlay(&self) -> bool {
+        !self.slots.is_empty()
+    }
+
     pub fn read_values(&self) -> Vec<Option<f32>> {
         self.slots
             .iter()
@@ -349,6 +353,7 @@ impl Theme3dAsset {
                 slot.sensor
                     .as_ref()
                     .and_then(|sensor| read_sensor_value(sensor).ok())
+                    .filter(|value| value.is_finite())
             })
             .collect()
     }
@@ -581,6 +586,37 @@ mod tests {
         .unwrap();
         let error = Theme3dAsset::load(&dir.path().join("theme.json"), None, &[]).unwrap_err();
         assert!(error.to_string().contains("video.h264"), "{error}");
+    }
+
+    #[test]
+    fn non_finite_readings_count_as_missing() {
+        let Some(themes) = themes_dir() else { return };
+        let theme_json = themes.join("3D9tech/theme.json");
+        let reading = |value: f32| {
+            let settings = Theme3dSettings {
+                slots: vec![Theme3dSlotConfig {
+                    metric: None,
+                    source: Some(lianli_shared::media::SensorSourceConfig::Constant { value }),
+                    bar_max: None,
+                }],
+            };
+            Theme3dAsset::load(&theme_json, Some(&settings), &[])
+                .unwrap()
+                .read_values()
+        };
+        for value in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(reading(value), vec![None], "{value}");
+        }
+        assert_eq!(reading(58.0), vec![Some(58.0)]);
+    }
+
+    #[test]
+    fn only_themes_with_slots_have_an_overlay() {
+        let Some(themes) = themes_dir() else { return };
+        let load =
+            |id: &str| Theme3dAsset::load(&themes.join(id).join("theme.json"), None, &[]).unwrap();
+        assert!(!load("3D13").has_overlay());
+        assert!(load("3D9tech").has_overlay());
     }
 
     #[test]
