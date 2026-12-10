@@ -83,6 +83,7 @@ const metricOptions = computed(() =>
 );
 
 function onMetric(index: number, value: string) {
+  if (value === metricOf(index)) return;
   const slot = slotConfig(index);
   slot.metric = value;
   slot.source = null;
