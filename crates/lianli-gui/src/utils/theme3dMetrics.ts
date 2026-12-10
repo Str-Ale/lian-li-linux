@@ -1,31 +1,34 @@
+import type { SensorCategory } from "@/types";
+
 export type Theme3dUnit = "Percent" | "Celsius" | "Rpm" | "Watt" | "Volt" | "Ghz" | "Gb" | "Speed";
 
 interface Theme3dMetric {
   unit: Theme3dUnit;
-  automatic: boolean;
+  category: SensorCategory | null;
 }
 
-// Mirrors METRICS in lianli-shared/src/theme3d.rs; `automatic` marks the metrics that have a SensorCategory.
+// Mirrors METRICS in lianli-shared/src/theme3d.rs. The daemon fills a slot that
+// has no sensor with the source it picks for the category, if this machine has one.
 export const THEME3D_METRICS: Record<string, Theme3dMetric> = {
-  CPULOAD: { unit: "Percent", automatic: true },
-  GPULOAD: { unit: "Percent", automatic: true },
-  RAMLOAD: { unit: "Percent", automatic: true },
-  DRVLOAD: { unit: "Percent", automatic: false },
-  CPUTEMP: { unit: "Celsius", automatic: true },
-  GPUTEMP: { unit: "Celsius", automatic: true },
-  HDDTEMP: { unit: "Celsius", automatic: false },
-  CPUFAN: { unit: "Rpm", automatic: false },
-  GPUFAN: { unit: "Rpm", automatic: false },
-  PUMPLIANLI: { unit: "Rpm", automatic: false },
-  CPUPWR: { unit: "Watt", automatic: false },
-  GPUPWR: { unit: "Watt", automatic: false },
-  CPUVOLTAGE: { unit: "Volt", automatic: false },
-  GPUVOLTAGE: { unit: "Volt", automatic: false },
-  CPUCLOCK_G: { unit: "Ghz", automatic: false },
-  GPUCLOCK_G: { unit: "Ghz", automatic: true },
-  RAM_GB: { unit: "Gb", automatic: true },
-  UPSPEED: { unit: "Speed", automatic: true },
-  DOWNDSPEED: { unit: "Speed", automatic: true },
+  CPULOAD: { unit: "Percent", category: "cpu_usage" },
+  GPULOAD: { unit: "Percent", category: "gpu_usage" },
+  RAMLOAD: { unit: "Percent", category: "mem_usage" },
+  DRVLOAD: { unit: "Percent", category: null },
+  CPUTEMP: { unit: "Celsius", category: "cpu_temp" },
+  GPUTEMP: { unit: "Celsius", category: "gpu_temp" },
+  HDDTEMP: { unit: "Celsius", category: null },
+  CPUFAN: { unit: "Rpm", category: null },
+  GPUFAN: { unit: "Rpm", category: null },
+  PUMPLIANLI: { unit: "Rpm", category: null },
+  CPUPWR: { unit: "Watt", category: null },
+  GPUPWR: { unit: "Watt", category: null },
+  CPUVOLTAGE: { unit: "Volt", category: null },
+  GPUVOLTAGE: { unit: "Volt", category: null },
+  CPUCLOCK_G: { unit: "Ghz", category: null },
+  GPUCLOCK_G: { unit: "Ghz", category: "gpu_clock_core" },
+  RAM_GB: { unit: "Gb", category: "mem_used" },
+  UPSPEED: { unit: "Speed", category: "network_tx" },
+  DOWNDSPEED: { unit: "Speed", category: "network_rx" },
 };
 
 const BAR_MAX_SUFFIX: Partial<Record<Theme3dUnit, string>> = {
@@ -42,6 +45,10 @@ export function barMaxSuffix(metric: string): string | null {
   return unit ? (BAR_MAX_SUFFIX[unit] ?? null) : null;
 }
 
-export function hasAutomaticSensor(metric: string): boolean {
-  return THEME3D_METRICS[metric]?.automatic ?? false;
+export const AUTOMATIC_CATEGORIES: SensorCategory[] = [
+  ...new Set(Object.values(THEME3D_METRICS).flatMap((metric) => (metric.category ? [metric.category] : []))),
+];
+
+export function metricCategory(metric: string): SensorCategory | null {
+  return THEME3D_METRICS[metric]?.category ?? null;
 }

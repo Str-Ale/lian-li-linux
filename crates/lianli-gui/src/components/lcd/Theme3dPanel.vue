@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import type { LcdConfig, Theme3dSlotConfig, Theme3dSummary } from "@/types";
+import { computed, onMounted, ref } from "vue";
+import type { LcdConfig, SensorCategory, Theme3dSlotConfig, Theme3dSummary } from "@/types";
 import { useTranslate } from "@/i18n";
 import { useConfigStore } from "@/stores/config";
+import { useLcdStore } from "@/stores/lcd";
 import { useTheme3dStore } from "@/stores/theme3d";
 import { enumerateSensorsAsOptions, optionForConfig, decodeOption } from "@/stores/sensorOptions";
-import { barMaxSuffix, hasAutomaticSensor } from "@/utils/theme3dMetrics";
+import { AUTOMATIC_CATEGORIES, barMaxSuffix, metricCategory } from "@/utils/theme3dMetrics";
 import NumberField from "@/components/common/NumberField.vue";
 import SensorSelect from "@/components/common/SensorSelect.vue";
 import Theme3dGrid from "@/components/lcd/Theme3dGrid.vue";
@@ -14,10 +15,27 @@ const props = defineProps<{ entry: LcdConfig }>();
 
 const t = useTranslate();
 const config = useConfigStore();
+const lcd = useLcdStore();
 const store = useTheme3dStore();
 
 const selectedTheme = computed(() => props.entry.theme3d?.theme || null);
 const summary = computed(() => store.themes.find((theme) => theme.id === selectedTheme.value) ?? null);
+
+// Categories the daemon finds a sensor for on this machine; null until it answers.
+const foundCategories = ref<Set<SensorCategory> | null>(null);
+onMounted(async () => {
+  try {
+    const sources = await lcd.suggestSensorSources(AUTOMATIC_CATEGORIES);
+    foundCategories.value = new Set(AUTOMATIC_CATEGORIES.filter((_, index) => sources[index]));
+  } catch {
+    // Without an answer the metric table decides.
+  }
+});
+
+function hasAutomaticSensor(metric: string): boolean {
+  const category = metricCategory(metric);
+  return category !== null && (foundCategories.value?.has(category) ?? true);
+}
 
 const sensorOptions = computed(() => [
   { label: t("lcd.theme3d.automatic"), value: "" },
