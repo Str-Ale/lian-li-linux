@@ -163,8 +163,10 @@ impl Hs2OledLedController {
         if matches!(tx[0], CMD_GET_VER | CMD_GET_TEMP | CMD_GET_PUMP) {
             let len = result.context("HS2 OLED telemetry read")?;
             anyhow::ensure!(len >= 3, "short HS2 OLED telemetry response");
+        } else if tx[0] == CMD_SET_MOTOR {
+            set_motor_reply(result)?;
         }
-        // The vendor does not define acknowledgement fields for writes.
+        // The vendor does not define acknowledgement fields for other writes.
         Ok(rx)
     }
 
@@ -296,6 +298,12 @@ impl Hs2OledLedController {
         }
         Ok(())
     }
+}
+
+/// The SetMotor reply says whether the firmware took the move, so without it
+/// the move may or may not be running.
+fn set_motor_reply(read: Result<usize, TransportError>) -> Result<usize> {
+    read.context("SetMotor reply lost, so the outcome of the move is unknown")
 }
 
 fn pump_source_packet(motherboard: bool) -> [u8; PACKET_SIZE] {
@@ -566,11 +574,25 @@ fn firmware_text(reply: &[u8; REPLY_SIZE]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_rgb_packets, firmware_text, pump_source_packet, rpm_to_output, HaltRecovery,
-        CMD_PUSH_RGB, HALT_RECOVERY_INTERVAL, REPLY_SIZE,
+        build_rgb_packets, firmware_text, pump_source_packet, rpm_to_output, set_motor_reply,
+        HaltRecovery, CMD_PUSH_RGB, HALT_RECOVERY_INTERVAL, REPLY_SIZE,
     };
     use lianli_transport::TransportError;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn a_lost_set_motor_reply_leaves_the_outcome_unknown() {
+        let lost = set_motor_reply(Err(TransportError::Usb(rusb::Error::Timeout))).unwrap_err();
+        assert_eq!(
+            lost.to_string(),
+            "SetMotor reply lost, so the outcome of the move is unknown"
+        );
+        assert!(matches!(
+            lost.downcast_ref::<TransportError>(),
+            Some(TransportError::Usb(rusb::Error::Timeout))
+        ));
+        assert_eq!(set_motor_reply(Ok(REPLY_SIZE)).unwrap(), REPLY_SIZE);
+    }
 
     #[test]
     fn firmware_text_ignores_bytes_after_the_terminator() {

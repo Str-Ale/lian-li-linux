@@ -167,7 +167,8 @@ fn travel_time(mv: Move) -> Duration {
 
 /// When each motor should have stopped. The motors run concurrently, and a
 /// motor accepts a move only after finishing its previous one, so an accepted
-/// move replaces that motor's estimate.
+/// move replaces that motor's estimate. A move that may not have been accepted
+/// can only extend it, because the motor may still be running the previous one.
 #[derive(Default)]
 struct Travel(Vec<(u8, Instant)>);
 
@@ -175,6 +176,14 @@ impl Travel {
     fn accepted(&mut self, mv: Move, at: Instant) {
         self.0.retain(|&(motor, _)| motor != mv.motor);
         self.0.push((mv.motor, at + travel_time(mv)));
+    }
+
+    fn possibly_accepted(&mut self, mv: Move, at: Instant) {
+        let end = at + travel_time(mv);
+        match self.0.iter_mut().find(|(motor, _)| *motor == mv.motor) {
+            Some((_, current)) => *current = (*current).max(end),
+            None => self.0.push((mv.motor, end)),
+        }
     }
 
     fn end(&self) -> Option<Instant> {
@@ -217,6 +226,23 @@ fn save(path: &Path, position: Position) -> Result<()> {
         .context("Saving the screen position")
 }
 
+/// Every reply said the motor was busy, so the firmware dropped the move.
+#[derive(Debug)]
+struct StayedBusy(u8);
+
+impl std::fmt::Display for StayedBusy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Screen motor {} stayed busy for {}s",
+            self.0,
+            BUSY_TIMEOUT.as_secs()
+        )
+    }
+}
+
+impl std::error::Error for StayedBusy {}
+
 /// Sends one move, resending while the firmware reports that motor busy.
 fn send(ctrl: &Hs2OledLedController, mv: Move) -> Result<()> {
     let deadline = Instant::now() + BUSY_TIMEOUT;
@@ -225,28 +251,41 @@ fn send(ctrl: &Hs2OledLedController, mv: Move) -> Result<()> {
         if busy == 0 {
             return Ok(());
         }
-        ensure!(
-            Instant::now() < deadline,
-            "Screen motor {} stayed busy for {}s",
-            mv.motor,
-            BUSY_TIMEOUT.as_secs()
-        );
+        if Instant::now() >= deadline {
+            return Err(StayedBusy(mv.motor).into());
+        }
         thread::sleep(BUSY_RETRY);
     }
 }
 
-/// Sends `moves`, then sleeps until the screen should have stopped. It sleeps
-/// after a failed send too, because the moves accepted before it keep running.
-fn drive(ctrl: Arc<Hs2OledLedController>, moves: &[Move]) -> Result<()> {
+/// Sends `moves` until one fails and returns when the screen should stop,
+/// along with the failure. Unless its motor stayed busy, a failed move may
+/// have reached the firmware, so it counts as running from when it failed.
+fn send_moves(
+    moves: &[Move],
+    mut send_one: impl FnMut(Move) -> Result<()>,
+) -> (Option<Instant>, Result<()>) {
     let mut travel = Travel::default();
     let sent = moves.iter().try_for_each(|&mv| {
-        send(&ctrl, mv)?;
-        travel.accepted(mv, Instant::now());
-        Ok(())
+        let result = send_one(mv);
+        match &result {
+            Ok(()) => travel.accepted(mv, Instant::now()),
+            Err(e) if e.is::<StayedBusy>() => {}
+            Err(_) => travel.possibly_accepted(mv, Instant::now()),
+        }
+        result
     });
+    (travel.end(), sent)
+}
+
+/// Sends `moves`, then sleeps until the screen should have stopped. It sleeps
+/// after a failed send too, because the moves sent before it keep running and
+/// the failed one may have started.
+fn drive(ctrl: Arc<Hs2OledLedController>, moves: &[Move]) -> Result<()> {
+    let (end, sent) = send_moves(moves, |mv| send(&ctrl, mv));
     // The sleep must not keep the device open.
     drop(ctrl);
-    if let Some(end) = travel.end() {
+    if let Some(end) = end {
         thread::sleep(end.saturating_duration_since(Instant::now()));
     }
     sent
@@ -566,6 +605,63 @@ mod tests {
         travel.accepted(height_home, at(0));
         travel.accepted(nudge, at(6_600));
         assert_eq!(travel.end(), Some(at(6_600) + travel_time(nudge)));
+    }
+
+    #[test]
+    fn a_move_that_may_not_have_started_only_extends_its_motor_estimate() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let [tilt_home, height_home, height_default] = calibration_moves();
+
+        let mut travel = Travel::default();
+        travel.possibly_accepted(tilt_home, at(0));
+        assert_eq!(travel.end(), Some(at(0) + travel_time(tilt_home)));
+
+        let mut travel = Travel::default();
+        travel.accepted(height_home, at(0));
+        travel.possibly_accepted(height_default, at(100));
+        assert_eq!(travel.end(), Some(at(0) + travel_time(height_home)));
+        travel.possibly_accepted(height_default, at(8_600));
+        assert_eq!(travel.end(), Some(at(8_600) + travel_time(height_default)));
+    }
+
+    #[test]
+    fn a_failed_send_counts_as_moving_unless_the_motor_stayed_busy() {
+        let [tilt_home, height_home, height_default] = calibration_moves();
+        let lost_reply = || anyhow::anyhow!("SetMotor reply lost");
+        let stayed_busy = || anyhow::Error::from(StayedBusy(HEIGHT_MOTOR));
+        let failing = |failed: Move, error: fn() -> anyhow::Error| {
+            move |mv: Move| if mv == failed { Err(error()) } else { Ok(()) }
+        };
+        let ends_after = |end: Option<Instant>, started: Instant, travel: Duration| {
+            end.is_some_and(|end| started + travel <= end && end <= Instant::now() + travel)
+        };
+
+        let started = Instant::now();
+        let (end, sent) = send_moves(&[height_default], failing(height_default, lost_reply));
+        assert_eq!(sent.unwrap_err().to_string(), "SetMotor reply lost");
+        assert!(ends_after(end, started, travel_time(height_default)));
+
+        let (end, sent) = send_moves(&[height_default], failing(height_default, stayed_busy));
+        assert_eq!(
+            sent.unwrap_err().to_string(),
+            "Screen motor 2 stayed busy for 25s"
+        );
+        assert_eq!(end, None);
+
+        let started = Instant::now();
+        let (end, _) = send_moves(
+            &[tilt_home, height_default],
+            failing(height_default, stayed_busy),
+        );
+        assert!(ends_after(end, started, travel_time(tilt_home)));
+
+        // The last calibration move fails just after the homing move started.
+        // Whether or not the firmware took it, the height motor runs at least
+        // until the homing move ends.
+        let started = Instant::now();
+        let (end, _) = send_moves(&calibration_moves(), failing(height_default, lost_reply));
+        assert!(ends_after(end, started, travel_time(height_home)));
     }
 
     #[test]
