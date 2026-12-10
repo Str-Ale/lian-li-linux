@@ -449,6 +449,17 @@ fn handle_request(
         IpcRequest::SetMbRgbSync { device_id, enabled } => {
             super::rgb::set_mb_sync(state, device_id, enabled)
         }
+        IpcRequest::GetScreenPosition { device_id } => {
+            super::screen_motor::get_position(state, device_id)
+        }
+        IpcRequest::SetScreenPosition {
+            device_id,
+            angle,
+            height,
+        } => super::screen_motor::set_position(state, device_id, angle, height),
+        IpcRequest::CalibrateScreenPosition { device_id } => {
+            super::screen_motor::calibrate(state, device_id)
+        }
         IpcRequest::SetFanDirection {
             device_id,
             zone,

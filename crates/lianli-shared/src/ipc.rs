@@ -110,6 +110,28 @@ pub enum IpcRequest {
         device_id: String,
         enabled: bool,
     },
+    /// HydroShift II OLED Curve motorised screen (local patch): the tracked
+    /// tilt/height position. `device_id` may be omitted when there is one.
+    GetScreenPosition {
+        #[serde(default)]
+        device_id: Option<String>,
+    },
+    /// Move the screen to an absolute tilt in degrees (0-45) and/or height in
+    /// percent (0-100). Requires a calibrated position.
+    SetScreenPosition {
+        #[serde(default)]
+        device_id: Option<String>,
+        #[serde(default)]
+        angle: Option<f32>,
+        #[serde(default)]
+        height: Option<f32>,
+    },
+    /// Home both screen motors against their end stops, then move to the
+    /// default height, as L-Connect 3's Position Calibration does.
+    CalibrateScreenPosition {
+        #[serde(default)]
+        device_id: Option<String>,
+    },
     /// Set fan direction (swap LR/TB) for a device zone.
     SetFanDirection {
         device_id: String,
@@ -326,7 +348,8 @@ impl IpcRequest {
             | Self::GetManagedMediaReview { .. }
             | Self::StartCatalogReview { .. }
             | Self::GetCatalogReview { .. }
-            | Self::PreviewStateBackup { .. } => true,
+            | Self::PreviewStateBackup { .. }
+            | Self::GetScreenPosition { .. } => true,
             Self::Guarded { .. }
             | Self::StartCatalogRemoval { .. }
             | Self::StartManagedMediaRemoval { .. }
@@ -345,6 +368,8 @@ impl IpcRequest {
             | Self::DeleteRgbPreset { .. }
             | Self::ApplyRgbPreset { .. }
             | Self::SetMbRgbSync { .. }
+            | Self::SetScreenPosition { .. }
+            | Self::CalibrateScreenPosition { .. }
             | Self::SetFanDirection { .. }
             | Self::SetRgbConfig { .. }
             | Self::SwitchDisplayMode { .. }

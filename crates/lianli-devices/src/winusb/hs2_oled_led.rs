@@ -231,8 +231,13 @@ impl Hs2OledLedController {
         Ok(())
     }
 
-    /// SetMotor (0x50) — motorized angle/Y-position.
-    pub fn set_motor(&self, motor_index: u8, dir: u8, step: u32, speed: u8) -> Result<()> {
+    /// SetMotor (0x50) — motorized angle/Y-position. Motor 1 tilts
+    /// (dir 1 = towards min), motor 2 lifts (dir 1 = up). Moves are relative.
+    ///
+    /// Returns 0 when the move was accepted. Otherwise the reply names the
+    /// motor that is still moving and the command was dropped, so the caller
+    /// should retry (L-Connect 3 resends every ~2 s).
+    pub fn set_motor(&self, motor_index: u8, dir: u8, step: u32, speed: u8) -> Result<u8> {
         let tx = [
             CMD_SET_MOTOR,
             motor_index,
@@ -243,9 +248,17 @@ impl Hs2OledLedController {
             step as u8,
             speed,
         ];
-        self.send_and_read(&tx)?;
-        debug!("HS2 OLED: SetMotor idx={motor_index} dir={dir} step={step} speed={speed}");
-        Ok(())
+        let rx = self.send_and_read(&tx)?;
+        anyhow::ensure!(
+            rx[0] == CMD_SET_MOTOR,
+            "Unexpected SetMotor reply {:#04x}",
+            rx[0]
+        );
+        debug!(
+            "HS2 OLED: SetMotor idx={motor_index} dir={dir} step={step} speed={speed} busy={}",
+            rx[1]
+        );
+        Ok(rx[1])
     }
 
     /// StopMotor (0x51).
@@ -493,6 +506,7 @@ impl crate::registry::DeviceDriver for Hs2OledLedDriver {
         let ctrl =
             std::sync::Arc::new(Hs2OledLedController::new(rusb::Device::clone(&ctx.device))?);
         let firmware = ctrl.read_firmware().ok();
+        register_screen_motor(ctx.device_id().to_string(), &ctrl);
         Ok(crate::registry::OpenedDevice {
             sensors: None,
             id: ctx.device_id(),
@@ -512,6 +526,32 @@ impl crate::registry::DeviceDriver for Hs2OledLedDriver {
             shared_hid: None,
             shared_usb: None,
         })
+    }
+}
+
+/// Opened controllers, so the daemon's screen-motor IPC can reach them.
+static SCREEN_MOTORS: std::sync::Mutex<Vec<(String, std::sync::Weak<Hs2OledLedController>)>> =
+    std::sync::Mutex::new(Vec::new());
+
+fn register_screen_motor(device_id: String, ctrl: &Arc<Hs2OledLedController>) {
+    let mut motors = SCREEN_MOTORS.lock().unwrap_or_else(|e| e.into_inner());
+    motors.retain(|(id, weak)| *id != device_id && weak.strong_count() > 0);
+    motors.push((device_id, Arc::downgrade(ctrl)));
+}
+
+/// Finds an opened HydroShift II OLED Curve LED controller by device id, or
+/// the only one when `device_id` is `None`.
+pub fn screen_motor(device_id: Option<&str>) -> Option<(String, Arc<Hs2OledLedController>)> {
+    let motors = SCREEN_MOTORS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut alive = motors
+        .iter()
+        .filter_map(|(id, weak)| weak.upgrade().map(|ctrl| (id.clone(), ctrl)));
+    match device_id {
+        Some(wanted) => alive.find(|(id, _)| id == wanted),
+        None => {
+            let first = alive.next()?;
+            alive.next().is_none().then_some(first)
+        }
     }
 }
 
