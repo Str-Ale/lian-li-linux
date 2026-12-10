@@ -12,7 +12,7 @@ Upstream already supports this AIO's LCD, RGB and pump. Everything outside these
 >
 > - The protocols were reverse-engineered from USB captures of L-Connect 3, so behavior can differ between firmware revisions.
 > - The code was written and reviewed by an AI coding agent. The fork's owner tested an earlier build on a single unit; [Status](#status) shows what was checked.
-> - The fixes since then have unit tests but have not run on hardware. They cover the [motor position tracking](#how-the-daemon-tracks-a-move) and `hs2-motor`'s wait and exit status; the 3D theme config entry, library lookup, managed copies, handling of pre-release entries, sensor retry, overlay recovery and editor; and the fallback for flipped Hyprland transforms. The motor commands, step counts and calibration sequence are unchanged from the tested build.
+> - The fixes since then have not run on hardware. They cover the [motor position tracking](#how-the-daemon-tracks-a-move) and `hs2-motor`'s wait and exit status; the 3D theme config entry, library lookup, managed copies, handling of pre-release entries, sensor retry, overlay recovery and editor; and the fallback for flipped Hyprland transforms. The Rust parts of these fixes have unit tests; the `hs2-motor` and GUI parts have none. The motor commands, step counts and calibration sequence are unchanged from the tested build.
 >
 > Read the [disclaimer](../DISCLAIMER.md) first. Neither sgtaziz nor Lian Li endorses this fork, so [report problems](#reporting-problems) with these features to the fork, not upstream.
 

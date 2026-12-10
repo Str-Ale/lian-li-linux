@@ -284,7 +284,7 @@ others rely on community testing, so bug reports are welcome.
 
 This fork's HydroShift II OLED Curve features were written and reviewed by an AI coding
 agent; the fork's owner tested an earlier build on one unit, and the fixes since then
-have unit tests but have not run on hardware.
+have not run on hardware.
 
 ## License
 
