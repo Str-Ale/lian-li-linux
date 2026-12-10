@@ -705,6 +705,11 @@ fn buffer_level(response: &[u8]) -> Option<u8> {
     }
 }
 
+/// A late ack to an HS2 overlay packet, not a QueryBlock reply.
+fn is_overlay_ack(reply: &[u8]) -> bool {
+    matches!(reply.first(), Some(&CMD_PUSH_PNG | &CMD_FRAME_RATE))
+}
+
 pub(crate) struct WinUsbLcdCore {
     pub(crate) h264_transferred: Option<Arc<AtomicBool>>,
     transport: SharedTransport,
@@ -1323,13 +1328,28 @@ impl WinUsbLcdCore {
         Ok(())
     }
 
+    /// A late PushPng or FrameRate ack can queue ahead of the QueryBlock
+    /// reply, so up to three replies are read and overlay acks are skipped.
     fn query_buffer_level(&mut self) -> Option<u8> {
         let header = self.builder.query_buffer_level_header_winusb();
         let mut reply = [0u8; 512];
-        match self.tx_exchange(&header, &mut reply).ok()? {
-            Ok(n) if n > 0 => buffer_level(&reply[..n]),
-            _ => None,
+        let bulk = self.transport.lock();
+        bulk.write_full(&header, self.write_timeout).ok()?;
+        let mut level = None;
+        for _ in 0..3 {
+            match bulk.read(&mut reply, self.read_timeout) {
+                Ok(n) if n > 0 => {
+                    if is_overlay_ack(&reply[..n]) {
+                        continue;
+                    }
+                    level = buffer_level(&reply[..n]);
+                    break;
+                }
+                _ => break,
+            }
         }
+        bulk.read_flush();
+        level
     }
 
     fn local_player_running(&mut self) -> Option<bool> {
@@ -2319,6 +2339,20 @@ mod h264_negotiation_tests {
         chunk_ack[0] = crate::crypto::CMD_START_PLAY;
         chunk_ack[8] = 1;
         assert_eq!(super::buffer_level(&chunk_ack), Some(1));
+    }
+
+    #[test]
+    fn overlay_acks_are_recognised_in_front_of_a_query_block_reply() {
+        assert!(super::is_overlay_ack(&[
+            0x66, 0xc8, 0xbf, 0xb6, 0x3b, 0x08, 0, 0, 1
+        ]));
+        assert!(super::is_overlay_ack(&[
+            0x0f, 0xc8, 0x61, 0xb9, 0x3b, 0x08, 0, 0, 1
+        ]));
+        assert!(!super::is_overlay_ack(&[
+            0x7a, 0xc8, 0x78, 0xb8, 0x3b, 0x08, 0, 0, 4
+        ]));
+        assert!(!super::is_overlay_ack(&[]));
     }
 
     #[test]
