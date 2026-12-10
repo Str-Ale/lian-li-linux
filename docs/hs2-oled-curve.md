@@ -180,7 +180,7 @@ A daemon without 3D theme support, such as an upstream package, reads an entry s
 
 Pre-release builds of this fork saved the entry as `"type": "theme3d"`, which older daemons cannot parse, so they reject the whole config file. This build converts such an entry when it loads the config, but writes the new form only at the next save. If you used a pre-release build, change any setting in the GUI and save once before you downgrade. A saved profile keeps the old form until you save it again.
 
-A service switch that copies settings refuses a config or profile that still has the old form, and names the file. For the config, make any change on the LCD page and save it. For a profile, re-save or remove it. Then switch again.
+A service switch that copies settings refuses a config or profile that still has the old form. For the config, make any change on the LCD page and save it. For a profile, re-save or delete it. Then switch again.
 
 ## Screen motors
 
