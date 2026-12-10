@@ -299,6 +299,7 @@ fn send_snapshot(
         snapshot.summary.issue_count == 0,
         "Source settings contain invalid saved state"
     );
+    snapshot.reject_pre_release_3d_themes()?;
     let control = CopyControl::new(TIMEOUT);
     let access = snapshot.check_assets(&control)?;
     ensure!(
@@ -1110,6 +1111,88 @@ mod tests {
         assert!(path.starts_with(&prepared.final_media_path));
         assert_eq!(fs::read(path).unwrap(), b"font fixture");
         published.lcds[0].validate().unwrap();
+    }
+
+    fn theme_folder(root: &Path) -> PathBuf {
+        let theme = root.join("3d-themes/3D9tech");
+        fs::create_dir_all(&theme).unwrap();
+        for file in ["theme.json", "video.mp4"] {
+            fs::write(theme.join(file), file).unwrap();
+        }
+        theme
+    }
+
+    #[test]
+    fn refuses_to_carry_pre_release_3d_theme_entries_before_sending_anything() {
+        for in_profile in [false, true] {
+            let source = tempfile::tempdir().unwrap();
+            let target = tempfile::tempdir().unwrap();
+            let theme = theme_folder(source.path());
+            let lcds = serde_json::json!([{
+                "index": 0, "type": "theme3d", "path": theme.join("theme.json"), "theme3d": {"slots": []}
+            }]);
+            let config = source.path().join("config.json");
+            let (file, remedy) = if in_profile {
+                fs::write(&config, b"{}").unwrap();
+                fs::create_dir(source.path().join("profiles")).unwrap();
+                let profile = source.path().join("profiles/Old.json");
+                let saved =
+                    serde_json::json!({"name": "Old", "device_id": "offline", "lcds": lcds});
+                fs::write(&profile, serde_json::to_vec(&saved).unwrap()).unwrap();
+                (profile, "Re-save or delete that profile, then try again")
+            } else {
+                let saved = serde_json::json!({"lcds": lcds});
+                fs::write(&config, serde_json::to_vec(&saved).unwrap()).unwrap();
+                (
+                    config.clone(),
+                    "Open the LCD page in the GUI, make any change and save it, then try again",
+                )
+            };
+            let (sent, received) = transfer(&config, source.path(), &destination(target.path()));
+            assert_eq!(
+                sent.unwrap_err().to_string(),
+                format!(
+                    "{} still holds a 3D theme entry saved by a pre-release build. {remedy}",
+                    file.display()
+                )
+            );
+            assert!(received.is_err());
+            assert_eq!(fs::read_dir(target.path()).unwrap().count(), 0);
+        }
+    }
+
+    #[test]
+    fn carries_current_3d_theme_entries_with_their_video() {
+        let source = tempfile::tempdir().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let theme = theme_folder(source.path());
+        let config = source.path().join("config.json");
+        fs::write(
+            &config,
+            serde_json::to_vec(&serde_json::json!({"lcds": [{
+                "index": 0, "type": "video", "path": theme.join("video.mp4"),
+                "theme3d": {"theme": "3D9tech", "slots": [{"metric": "CPUTEMP", "source": null, "bar_max": null}]}
+            }]}))
+            .unwrap(),
+        )
+        .unwrap();
+        let (sent, received) = transfer(&config, source.path(), &destination(target.path()));
+        sent.unwrap();
+        let prepared = received.unwrap();
+        assert_eq!(prepared.media_files, 1);
+        let stage = target.path().join(&prepared.directory);
+        let rewritten: serde_json::Value =
+            serde_json::from_slice(&fs::read(stage.join("state/config.json")).unwrap()).unwrap();
+        let lcd = &rewritten["lcds"][0];
+        assert_eq!(lcd["type"], "video");
+        assert_eq!(lcd["theme3d"]["theme"], "3D9tech");
+        assert_eq!(lcd["theme3d"]["slots"][0]["metric"], "CPUTEMP");
+        let video = Path::new(lcd["path"].as_str().unwrap());
+        assert!(video.starts_with(&prepared.final_media_path));
+        let copied = stage
+            .join(&prepared.media_directory)
+            .join(video.file_name().unwrap());
+        assert_eq!(fs::read(copied).unwrap(), b"video.mp4");
     }
 
     #[test]

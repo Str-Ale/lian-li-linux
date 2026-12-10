@@ -1,5 +1,6 @@
 use anyhow::{ensure, Context, Result};
 use lianli_shared::config::AppConfig;
+use lianli_shared::media::MediaType;
 use lianli_shared::media_dependencies::{
     lcd_dependencies, stored_lcd_dependencies, template_dependencies, validate_dependency_input,
     validate_dependency_paths, AssetAccessIssue, AssetAccessReport, AssetDependency,
@@ -37,6 +38,9 @@ pub struct StateSnapshot {
     source_uid: u32,
     source_namespace: (u64, u64),
     source_config_path: PathBuf,
+    /// The first state file, relative to the config directory, that still holds
+    /// a pre-release `"type": "theme3d"` entry.
+    pre_release_3d_theme: Option<PathBuf>,
 }
 
 pub struct PreparedState {
@@ -230,6 +234,14 @@ impl StateSnapshot {
                 working_directory,
             )?;
         }
+        let pre_release_3d_theme = std::iter::once((Path::new(name), &config.lcds))
+            .chain(
+                profiles
+                    .iter()
+                    .map(|(path, profile)| (path.as_path(), &profile.lcds)),
+            )
+            .find(|(_, lcds)| lcds.iter().any(|lcd| lcd.media_type == MediaType::Theme3d))
+            .map(|(path, _)| path.to_path_buf());
         for (owner, lcds) in std::iter::once(("Configuration".to_string(), config.lcds)).chain(
             profiles
                 .into_iter()
@@ -261,7 +273,29 @@ impl StateSnapshot {
             source_uid,
             source_namespace,
             source_config_path: config_path.clone(),
+            pre_release_3d_theme,
         })
+    }
+
+    /// Pre-release builds saved a 3D theme as a `"type": "theme3d"` entry whose
+    /// path names the theme's theme.json. A transfer would copy that file alone,
+    /// while daemons migrate the entry on load to the video beside it, so such
+    /// state must not be carried to another account.
+    pub(crate) fn reject_pre_release_3d_themes(&self) -> Result<()> {
+        let Some(file) = &self.pre_release_3d_theme else {
+            return Ok(());
+        };
+        let path = self.config_directory.join(file);
+        if file.parent() == Some(Path::new("profiles")) {
+            anyhow::bail!(
+                "{} still holds a 3D theme entry saved by a pre-release build. Re-save or delete that profile, then try again",
+                path.display()
+            );
+        }
+        anyhow::bail!(
+            "{} still holds a 3D theme entry saved by a pre-release build. Open the LCD page in the GUI, make any change and save it, then try again",
+            path.display()
+        )
     }
 
     /// Copies sources under the snapshot's account and namespace. A privileged
@@ -282,6 +316,7 @@ impl StateSnapshot {
             self.summary.issue_count == 0,
             "Repair the state inventory's structural issues before preparing migration"
         );
+        self.reject_pre_release_3d_themes()?;
         let access = self.check_assets(control)?;
         if let Some(issue) = access.issues.first() {
             anyhow::bail!("{} saved asset references are inaccessible. {} cannot read '{}': {}. Repair access or select readable source files before preparing migration", access.failed, issue.owner,
@@ -835,5 +870,41 @@ mod tests {
         assert_eq!(control.copied_bytes(), 0);
         assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
         snapshot.verify_unchanged(&config, root.path()).unwrap();
+    }
+
+    #[test]
+    fn pre_release_3d_theme_entries_pass_inspection_but_abort_preparation_before_creating_a_stage()
+    {
+        let root = tempfile::tempdir().unwrap();
+        let theme = root.path().join("3d-themes/3D9tech");
+        fs::create_dir_all(&theme).unwrap();
+        fs::write(theme.join("theme.json"), b"{}").unwrap();
+        fs::write(theme.join("video.mp4"), b"video").unwrap();
+        let config = root.path().join("config.json");
+        fs::write(
+            &config,
+            br#"{"lcds":[{"index":0,"type":"theme3d","path":"3d-themes/3D9tech/theme.json"}]}"#,
+        )
+        .unwrap();
+        let snapshot = StateSnapshot::read(&config, root.path()).unwrap();
+        let control = crate::media_staging::CopyControl::new(std::time::Duration::from_secs(5));
+        // Every switch inspects saved state this way, so one that does not carry
+        // settings still accepts the entry.
+        assert_eq!(snapshot.summary.issue_count, 0);
+        let access = snapshot.check_assets(&control).unwrap();
+        assert_eq!((access.checked, access.failed), (1, 0));
+        let error = snapshot
+            .prepare_media(root.path(), Path::new("/destination/media"), &control)
+            .err()
+            .unwrap();
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{} still holds a 3D theme entry saved by a pre-release build. Open the LCD page in the GUI, make any change and save it, then try again",
+                config.display()
+            )
+        );
+        assert_eq!(control.copied_bytes(), 0);
+        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 2);
     }
 }
