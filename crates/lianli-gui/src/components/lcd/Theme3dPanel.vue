@@ -115,7 +115,7 @@ function needsSensorPick(index: number): boolean {
 }
 
 function onSensor(index: number, value: string) {
-  if (value === MISSING_SENSOR) return;
+  if (value === MISSING_SENSOR || value === sensorValues.value[index]) return;
   slotConfig(index).source = decodeOption(value);
   config.markDirty();
 }
