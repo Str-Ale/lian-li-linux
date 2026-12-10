@@ -462,9 +462,7 @@ impl AppConfig {
             }
 
             device.resolve_paths(&base_dir);
-            if device.media_type == MediaType::Theme3d {
-                crate::theme3d::migrate_legacy_entry(device);
-            }
+            crate::theme3d::migrate_legacy_entry(device);
 
             if let Some(sensor) = &mut device.sensor {
                 // Preserve the legacy sensor cadence in the shared LCD field.

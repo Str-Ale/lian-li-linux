@@ -133,12 +133,14 @@ impl DeviceProfile {
 
         if !self.lcds.is_empty() {
             for lcd in &self.lcds {
+                let mut lcd = lcd.clone();
+                crate::theme3d::migrate_legacy_entry(&mut lcd);
                 if let Some(idx) = config.lcds.iter().position(|existing| {
                     existing.serial == lcd.serial || existing.index == lcd.index
                 }) {
-                    config.lcds[idx] = lcd.clone();
+                    config.lcds[idx] = lcd;
                 } else {
-                    config.lcds.push(lcd.clone());
+                    config.lcds.push(lcd);
                 }
             }
         }

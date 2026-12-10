@@ -281,6 +281,9 @@ pub fn resolve_manifest(
 /// Rewrites a pre-release `"type": "theme3d"` entry, whose path named the
 /// theme.json, into the video entry that daemons without 3D themes can load.
 pub(crate) fn migrate_legacy_entry(lcd: &mut LcdConfig) {
+    if lcd.media_type != MediaType::Theme3d {
+        return;
+    }
     let manifest = lcd
         .path
         .as_deref()

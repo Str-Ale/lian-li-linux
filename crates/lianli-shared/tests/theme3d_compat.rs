@@ -2,6 +2,7 @@
 //! has no 3D theme variant, and an unknown type fails the whole file.
 
 use lianli_shared::config::{AppConfig, LcdConfig};
+use lianli_shared::profile::DeviceProfile;
 use serde::Deserialize;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -100,6 +101,32 @@ fn legacy_entry_without_a_readable_manifest_uses_its_folder_name() {
     let settings = lcd.theme3d_settings().unwrap();
     assert_eq!(settings.theme, "3D5explode");
     assert!(settings.slots.is_empty());
+    assert_eq!(
+        released(&config).lcds[0].media_type,
+        ReleasedMediaType::Video
+    );
+}
+
+#[test]
+fn applying_a_profile_saved_with_a_legacy_entry_stores_a_video_entry() {
+    let profile: DeviceProfile = serde_json::from_value(json!({
+        "name": "Saved", "device_id": "hs2",
+        "lcds": [{
+            "serial": "hs2", "type": "theme3d", "path": "/gone/3D5explode/theme.json",
+            "theme3d": {"slots": [{"metric": "GPUTEMP", "source": null, "bar_max": null}]}
+        }]
+    }))
+    .unwrap();
+    let mut config = AppConfig::default();
+    profile.apply_to_config(&mut config);
+    let lcd = &config.lcds[0];
+    assert_eq!(
+        lcd.path.as_deref(),
+        Some(Path::new("/gone/3D5explode/video.mp4"))
+    );
+    let settings = lcd.theme3d_settings().unwrap();
+    assert_eq!(settings.theme, "3D5explode");
+    assert_eq!(settings.slots[0].metric.as_deref(), Some("GPUTEMP"));
     assert_eq!(
         released(&config).lcds[0].media_type,
         ReleasedMediaType::Video
