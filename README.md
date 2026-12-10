@@ -15,7 +15,8 @@
 > desktop-mode rotation. It is not affiliated with Lian Li or the upstream project. The screen
 > motors have no position feedback. Use this fork at your own risk, and read
 > [DISCLAIMER.md](DISCLAIMER.md) and [the OLED Curve guide](docs/hs2-oled-curve.md) first. The
-> packages listed further down install upstream, not this fork.
+> packages listed further down install upstream, not this fork. Report problems with these
+> features in [this fork's issues](https://github.com/Str-Ale/lian-li-linux/issues), not upstream.
 
 <table>
   <tr>

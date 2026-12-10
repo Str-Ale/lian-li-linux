@@ -12,7 +12,7 @@ As far as the law allows, no upstream or fork author or contributor is liable fo
 
 Device protocols are reverse-engineered. Behavior can differ from L-Connect 3 and between firmware revisions. Brightness, screen position and other device state survive daemon restarts.
 
-The screen motors do not report their position. The daemon tracks only its own moves, so a screen moved any other way (L-Connect 3, by hand, a blocked move, a remount) makes the next move start from a wrong position. That move can drive the screen into an end stop, the case, cables, the GPU or a side panel. Nothing detects collisions or stalls. Calibration deliberately drives both motors against their end stops.
+The screen motors do not report their position. The daemon tracks only its own moves. If the screen is moved any other way (L-Connect 3, by hand, a remount) or one of its moves is blocked, the next move starts from a wrong position. That move can drive the screen into an end stop, the case, cables, the GPU or a side panel. Nothing detects collisions or stalls. Calibration deliberately drives both motors against their end stops.
 
 ## Your responsibilities
 

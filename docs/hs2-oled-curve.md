@@ -21,14 +21,14 @@ Upstream already supports this AIO's LCD, RGB and pump. Everything outside these
 |---|---|---|---|
 | 3D themes | Imports L-Connect 3D themes and plays them with live sensor values | One unit: 3D9tech showing CPU load looked correct | Number formatting, choice of 3- or 4-digit sprites, 4-digit spacing, HideShowFrames (`0x68`) layout |
 | 3D video background | Uses a theme's video as a template background | Not confirmed | - |
-| Screen motors | Calibration and absolute or relative tilt and height through `hs2-motor` or IPC | One unit, after calibration. The travel time estimates are not confirmed | Travel rates, especially for tilt |
+| Screen motors | Calibration and absolute tilt and height through `hs2-motor` or IPC; relative moves in `hs2-motor` | One unit, after calibration. The travel time estimates are not confirmed | Travel rates, especially for tilt |
 | Hyprland rotation | Keeps the monitor rule's transform (0-3) in desktop mode, and streams flipped transforms (4-7) unrotated | One unit with a plain rotation. The flipped fallback is not confirmed | - |
 
 For all three features:
 
 - Do not drive the device from L-Connect 3 (for example in a VM with USB passthrough) and from this daemon at the same time.
 - Device state, such as brightness and the screen's position, survives daemon restarts.
-- 3D themes and rotation can only affect the display. The motors move hardware: read their [warning](#screen-motors).
+- On the OLED Curve, 3D themes and rotation can only affect the display. The motors move hardware: read their [warning](#screen-motors).
 
 ## Installing the fork
 
@@ -50,7 +50,7 @@ The packages listed in the README install upstream code without these features.
 
 Both scripts run with `/usr/bin/python3`. `hs2-motor` needs no extra modules. `hs2-3d-import` also needs:
 
-- `ffmpeg` in `PATH`, which is already an upstream dependency. It must support the `-display_rotation` input option, which the importer uses to tag `video.mp4`. Older ffmpeg releases lack it, and then every theme reports `failed:`.
+- `ffmpeg` in `PATH`, which is already an upstream dependency. It must support the `-display_rotation` input option, which the importer uses to tag `video.mp4`. Older ffmpeg releases lack it, and then every theme that has a video reports `failed:` and the importer exits with status 1.
 - Pillow for the system Python, not in a virtual environment:
 
   ```bash
@@ -113,12 +113,12 @@ This has not been tested. Repeat both commands after each import. A service swit
 4. Set up each value position, as described below.
 5. Click **Save all** to send the settings to the LCD ("Saved and sent to the LCD").
 
-If the card shows "No 3D themes found in" and a folder instead of a grid, the daemon found no usable theme there: the folder is missing or empty, or every `theme.json` in it was rejected. The card then shows the import command for that folder. "Could not list 3D themes:" followed by an error means the request failed, for example because the daemon has no 3D theme support.
+If the card shows "No 3D themes found in" and a folder instead of a grid, the daemon found no usable theme there: the folder is missing, empty or unreadable for the daemon's account, or every `theme.json` in it was rejected. The card then shows the import command for that folder. "Could not list 3D themes:" followed by an error means the request failed, for example because the daemon has no 3D theme support.
 
 The card can also show these messages:
 
 - "3D themes need H.264 streaming. Turn on "Use H.264" for this screen on the Devices page." appears when H.264 is off for the screen. The LCD then fails with the same advice on **Installation Health**.
-- "`<id>` is not in the 3D theme library. Import it again or choose another theme." appears when the entry names a theme that the library lacks. **Installation Health** then shows "3D theme '`<id>`' is not in the theme library `<folder>`. Import it with: hs2-3d-import --dest `<folder>`".
+- "`<id>` is not in the 3D theme library. Import it again or choose another theme." appears when the entry names a theme that the library lacks while the library holds other themes. With an empty library, the card shows the empty state instead. **Installation Health** shows "3D theme '`<id>`' is not in the theme library `<folder>`. Import it with: hs2-3d-import --dest `<folder>`".
 - Under **Orientation**, "3D themes play in the orientation L-Connect 3 made them for." replaces the picker.
 
 Choosing another theme resets all value settings.
@@ -127,7 +127,7 @@ Each value position in the theme gets a block (**Value 1**, **Value 2**) with th
 
 - **Shows** selects the metric drawn there, from the labels the theme provides. Changing it resets that value's sensor and bar maximum.
 - **Sensor** defaults to **Automatic**: the daemon picks a sensor for the metric if this machine has one. When no sensor is picked and there is no automatic one, the card says "Pick a sensor; there's no automatic one for this value." Without a reading, only the label and unit are drawn.
-- **Bar max** appears for themes with a progress bar, such as 3D12robotic, when the unit is GHz, V, MB/s, RPM, W or GB, and is entered in the unit shown next to it. Percent and °C bars always span 0-100. Other bars span 0 to **Bar max**, or 0-100 by default. Network bars always count in MB/s, even while the text shows KB/s. **Reset to default** clears the value.
+- **Bar max** appears for a value position that has a progress bar (such as 3D12robotic's) when its unit is GHz, V, MB/s, RPM, W or GB, and is entered in the unit shown next to it. Percent and °C bars always span 0-100. Other bars span 0 to **Bar max**, or 0-100 by default. Network bars always count in MB/s, even while the text shows KB/s. **Reset to default** clears the value.
 
 The table shows, for each unit, which metrics can use an automatic sensor, which always need a picked sensor, and how values are formatted.
 
@@ -169,7 +169,7 @@ The template then uses that theme's `video.mp4` as an ordinary video background 
 - The first values appear 1-2 s after the video starts.
 - At a theme switch, the old video can briefly show the new theme's numbers.
 - If the stream fails, **Installation Health** shows the error. Fix the cause, then use **Retry failed media** there.
-- The worst case affects only the display: wrong or blank numbers, or a stalled or black LCD until the daemon restarts (`systemctl --user restart lianli-daemon`, or `sudo systemctl restart lianli-daemon-system` for the system service).
+- Failures seen so far affected only the display: wrong or blank numbers, or a stalled or black LCD until the daemon restarts (`systemctl --user restart lianli-daemon`, or `sudo systemctl restart lianli-daemon-system` for the system service).
 - Themes always play in the panel's native orientation. A screen mounted the other way round cannot rotate them.
 - The grid shows still previews. The GUI has no live preview of the values.
 - Temperatures are shown in °C only.
@@ -178,7 +178,7 @@ The template then uses that theme's `video.mp4` as an ordinary video background 
 
 A daemon without 3D theme support, such as an upstream package, reads an entry saved by this build as a plain video. It plays the theme's `video.mp4` without values, and fan, pump and other settings keep working. How that video is framed on the panel has not been checked.
 
-Pre-release builds of this fork saved the entry as `"type": "theme3d"`, which older daemons cannot parse, so they reject the whole config file. This build converts such an entry when it loads the config, but writes the new form only at the next save. If you used a pre-release build, change any setting in the GUI and save once before you downgrade. A saved profile keeps the old form until you save it again.
+Pre-release builds of this fork saved the entry as `"type": "theme3d"`, which older daemons cannot parse, so they reject the whole config file and run without any of its fan, pump or LCD settings. This build converts such an entry when it loads the config, but writes the new form only at the next save. If you used a pre-release build, make any change on the LCD page and click **Save all** before you downgrade. A saved profile keeps the old form until you apply it and save it again.
 
 A service switch that copies settings refuses a config or profile that still has the old form. For the config, make any change on the LCD page and save it. For a profile, apply it and save it again, or delete it. Then switch again.
 
@@ -204,13 +204,13 @@ The OLED Curve's screen tilts from 0 to 45° (270 motor steps, 6 per degree). It
 
 ### Calibrate
 
-Moves are refused until the screen has been calibrated, with "The screen position is unknown: run calibration first". Calibration uses the same sequence as L-Connect 3's calibrate button:
+Moves are refused until the screen has been calibrated, with "The screen position is unknown: run calibration first". For a relative move, `hs2-motor` refuses before asking the daemon, with "hs2-motor: position unknown, run `hs2-motor calibrate` first". Calibration uses the same sequence as L-Connect 3's calibrate button:
 
 1. tilt 315 steps toward 0°;
 2. height 1800 steps down;
 3. height 980 steps up (about 55%).
 
-The first two moves ask for more steps than the full travel (315 of 270 and 1800 of 1771), so each motor runs into its end stop and stalls there.
+The first two moves ask for more steps than the full travel (315 of 270 and 1800 of 1771), so each motor is driven into its end stop. It is assumed to stall there; whether the firmware stops it at an end switch instead is not confirmed.
 
 ```bash
 hs2-motor calibrate
@@ -240,8 +240,8 @@ Calibrate again whenever `hs2-motor status` does not match the screen.
 
 - Targets outside the range are clamped.
 - Relative values are added to the position the daemon reports.
-- By default the client waits until the daemon reports that the screen has stopped, then prints the status. It polls every 0.5 s for up to 90 s. It exits with status 1 and prints `hs2-motor: <error>` if the move failed, or `hs2-motor: the screen is still moving after 90 s`.
-- `--no-wait`, anywhere on the line, returns as soon as the daemon has started the move. It does not report failures.
+- By default the client waits until the daemon reports `moving: false`, that is, until its travel estimate says the screen should have stopped, then prints the status. It polls every 0.5 s for up to 90 s. It exits with status 1 and prints `hs2-motor: <error>` if the move failed, or `hs2-motor: the screen is still moving after 90 s`.
+- `--no-wait`, anywhere on the line, returns as soon as the daemon has started the move. It still reports a refused move, but not whether the started move failed: check `hs2-motor status` for `Last error`.
 - While the screen is moving, a new move or calibration is refused with "The screen is already moving", and the client exits with status 1. It refuses relative moves itself, before it asks the daemon.
 - Desktop shortcuts can call the client directly, for example `hs2-motor --no-wait angle +5`. A press during a move is refused, not queued, so presses do not add up. A 5° step blocks the next press for about 0.6 s, a 10% height step for about 1.2 s.
 - The firmware drops a command while that motor is still running. The daemon resends it every 0.5 s for up to 25 s, then reports "Screen motor N stayed busy for 25s".
@@ -338,8 +338,8 @@ Commands are 8 unencrypted bytes. Each reply is read as one 64-byte packet.
 L-Connect's calibrate button sent:
 
 ```text
-50 01 01 0000013b 02   tilt toward 0°, 315 steps: stalls on the end stop
-50 02 02 00000708 02   height down, 1800 steps: stalls on the bottom stop
+50 01 01 0000013b 02   tilt toward 0°, 315 steps: overdrives into the end stop
+50 02 02 00000708 02   height down, 1800 steps: overdrives into the bottom stop
 50 02 01 000003d4 02   height up, 980 steps: busy until homing ends
 ```
 
@@ -473,6 +473,7 @@ To confirm a provisional detail:
 2. Capture L-Connect 3 with usbmon, for example in a Windows VM with the AIO passed through.
 3. Tell the LCD and the LED controller apart by USB address.
 4. Decrypt each LCD header as described under [LCD framing](#lcd-framing).
+5. Before you move the screen on Linux again, run `hs2-motor calibrate`, because L-Connect 3 may have moved it.
 
 usbmon can truncate large transfers such as video chunks.
 
