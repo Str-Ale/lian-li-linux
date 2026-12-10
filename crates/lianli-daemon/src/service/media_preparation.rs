@@ -1,9 +1,12 @@
 use super::DaemonEvent;
-use lianli_media::{prepare_media_asset, MediaAsset, MediaAssetKind, PreparationControl};
+use lianli_media::{
+    prepare_media_asset, prepare_theme3d_asset, MediaAsset, MediaAssetKind, PreparationControl,
+};
 use lianli_shared::config::{ConfigKey, LcdConfig};
 use lianli_shared::media::MediaType;
 use lianli_shared::screen::ScreenInfo;
 use lianli_shared::template::LcdTemplate;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -30,6 +33,7 @@ pub(super) struct PreparationRequest {
     pub templates: Vec<LcdTemplate>,
     pub default_fps: f32,
     pub hardware_video: bool,
+    pub theme3d_library: PathBuf,
     pub catalog_runtime: Arc<crate::catalog_references::RuntimeReferences>,
 }
 
@@ -173,7 +177,7 @@ fn prepare(
     let sensors = if request
         .jobs
         .iter()
-        .any(|job| media_needs_sensors(job.config.media_type))
+        .any(|job| media_needs_sensors(&job.config))
     {
         lianli_shared::sensors::enumerate_sensors()
     } else {
@@ -194,35 +198,46 @@ fn prepare(
                     lianli_shared::media_dependencies::stored_lcd_dependencies(&job.config)
                 });
         usage.record(&dependencies);
-        let result = prepare_media_asset(
-            &job.config,
-            request.default_fps,
-            &screen,
-            screen.h264,
-            &sensors,
-            &request.templates,
-            &control,
-        )
-        .and_then(|kind| {
-            control.check()?;
-            let stream_fps = match &kind {
-                MediaAssetKind::Custom { asset } => asset.render_fps(),
-                _ => job
-                    .config
-                    .fps
-                    .unwrap_or(request.default_fps)
-                    .min(request.default_fps)
-                    .min(screen.max_fps as f32)
-                    .max(1.0),
-            };
-            Ok(Arc::new(MediaAsset {
-                kind,
-                config_key: job.key,
-                stream_fps,
-                hardware_video: request.hardware_video,
-            }))
-        })
-        .map_err(|error| error.to_string().chars().take(2048).collect());
+        let prepared = if job.config.theme3d_settings().is_some() {
+            prepare_theme3d_asset(
+                &job.config,
+                &request.theme3d_library,
+                &screen,
+                &sensors,
+                &control,
+            )
+        } else {
+            prepare_media_asset(
+                &job.config,
+                request.default_fps,
+                &screen,
+                screen.h264,
+                &sensors,
+                &request.templates,
+                &control,
+            )
+        };
+        let result = prepared
+            .and_then(|kind| {
+                control.check()?;
+                let stream_fps = match &kind {
+                    MediaAssetKind::Custom { asset } => asset.render_fps(),
+                    _ => job
+                        .config
+                        .fps
+                        .unwrap_or(request.default_fps)
+                        .min(request.default_fps)
+                        .min(screen.max_fps as f32)
+                        .max(1.0),
+                };
+                Ok(Arc::new(MediaAsset {
+                    kind,
+                    config_key: job.key,
+                    stream_fps,
+                    hardware_video: request.hardware_video,
+                }))
+            })
+            .map_err(|error| error.to_string().chars().take(2048).collect());
         usage.record(&dependencies);
         if !deliver(
             sender,
@@ -244,11 +259,9 @@ fn prepare(
     }
 }
 
-fn media_needs_sensors(media_type: MediaType) -> bool {
-    matches!(
-        media_type,
-        MediaType::Sensor | MediaType::Custom | MediaType::Theme3d
-    )
+fn media_needs_sensors(config: &LcdConfig) -> bool {
+    matches!(config.media_type, MediaType::Sensor | MediaType::Custom)
+        || config.theme3d_settings().is_some()
 }
 
 fn deliver(
@@ -289,17 +302,33 @@ mod tests {
             templates: Vec::new(),
             default_fps: 30.0,
             hardware_video: false,
+            theme3d_library: PathBuf::from("/nonexistent/3d-themes"),
         }
     }
 
     #[test]
     fn media_that_reads_sensors_gets_the_enumerated_list() {
-        for media_type in [MediaType::Sensor, MediaType::Custom, MediaType::Theme3d] {
-            assert!(media_needs_sensors(media_type), "{media_type:?}");
+        let config = |media_type: MediaType, theme3d: bool| {
+            let mut config: LcdConfig =
+                serde_json::from_value(serde_json::json!({"index": 0, "type": "video"})).unwrap();
+            config.media_type = media_type;
+            config.theme3d = theme3d.then(Default::default);
+            config
+        };
+        for media_type in [MediaType::Sensor, MediaType::Custom] {
+            assert!(
+                media_needs_sensors(&config(media_type, false)),
+                "{media_type:?}"
+            );
         }
+        assert!(media_needs_sensors(&config(MediaType::Video, true)));
         for media_type in [MediaType::Image, MediaType::Video, MediaType::Color] {
-            assert!(!media_needs_sensors(media_type), "{media_type:?}");
+            assert!(
+                !media_needs_sensors(&config(media_type, false)),
+                "{media_type:?}"
+            );
         }
+        assert!(!media_needs_sensors(&config(MediaType::Image, true)));
     }
 
     #[test]

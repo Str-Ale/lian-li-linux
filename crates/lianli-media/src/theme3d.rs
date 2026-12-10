@@ -380,6 +380,8 @@ impl Theme3dAsset {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lianli_shared::config::LcdConfig;
+    use lianli_shared::screen::ScreenInfo;
 
     // (capture-relative layer file, theme id, value read in the image)
     const GOLDENS: &[(&str, &str, f32)] = &[
@@ -551,6 +553,7 @@ mod tests {
     fn long_values_stay_on_canvas() {
         let theme = themes_dir().join("3D9tech");
         let settings = Theme3dSettings {
+            theme: "3D9tech".into(),
             slots: vec![Theme3dSlotConfig {
                 metric: Some("CPUFAN".into()),
                 source: None,
@@ -580,12 +583,80 @@ mod tests {
         assert!(error.to_string().contains("video.h264"), "{error}");
     }
 
+    fn theme_entry(theme: &str, video: &Path) -> LcdConfig {
+        serde_json::from_value(serde_json::json!({
+            "index": 0, "type": "video", "path": video, "theme3d": {"theme": theme, "slots": []}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn preparation_plays_the_library_theme_wherever_the_video_lives() {
+        let library = tempfile::tempdir().unwrap();
+        let theme = library.path().join("3D9tech");
+        std::fs::create_dir(&theme).unwrap();
+        std::fs::write(theme.join("theme.json"), MANIFEST).unwrap();
+        std::fs::write(theme.join("video.h264"), b"").unwrap();
+        let copies = tempfile::tempdir().unwrap();
+        let copy = copies.path().join("managed-copy.mp4");
+        std::fs::write(&copy, b"").unwrap();
+        let curve = ScreenInfo::HYDROSHIFT2_OLED_CURVE;
+        let prepare = |cfg: &LcdConfig, screen: &ScreenInfo| {
+            crate::prepare_theme3d_asset(cfg, library.path(), screen, &[], false)
+        };
+
+        match prepare(&theme_entry("3D9tech", &copy), &curve).unwrap() {
+            crate::MediaAssetKind::Theme3d { asset } => {
+                assert_eq!(asset.video_path(), theme.join("video.h264"))
+            }
+            other => panic!("{other:?}"),
+        }
+
+        let missing = prepare(&theme_entry("3D1Wave", &copy), &curve)
+            .unwrap_err()
+            .to_string();
+        let import = format!("hs2-3d-import --dest {}", library.path().display());
+        assert!(missing.contains(&import), "{missing}");
+
+        let jpeg = ScreenInfo {
+            h264: false,
+            ..curve
+        };
+        let error = prepare(&theme_entry("3D9tech", &copy), &jpeg)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("need H.264 streaming"), "{error}");
+
+        let error = prepare(&theme_entry("3D9tech", &copy), &ScreenInfo::WIRELESS_LCD)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("HydroShift II OLED Curve"), "{error}");
+    }
+
+    #[test]
+    fn plain_media_preparation_refuses_3d_theme_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let video = dir.path().join("video.mp4");
+        std::fs::write(&video, b"").unwrap();
+        let curve = ScreenInfo::HYDROSHIFT2_OLED_CURVE;
+        let mut legacy = theme_entry("3D9tech", &video);
+        legacy.media_type = lianli_shared::media::MediaType::Theme3d;
+        for cfg in [theme_entry("3D9tech", &video), legacy] {
+            let result = crate::prepare_media_asset(&cfg, 30.0, &curve, true, &[], &[], false);
+            assert!(
+                matches!(result, Err(MediaError::InvalidConfig(_))),
+                "{result:?}"
+            );
+        }
+    }
+
     #[test]
     #[ignore = "set HS2_3D_THEMES_DIR to an imported theme library"]
     fn non_finite_readings_count_as_missing() {
         let theme_json = themes_dir().join("3D9tech/theme.json");
         let reading = |value: f32| {
             let settings = Theme3dSettings {
+                theme: "3D9tech".into(),
                 slots: vec![Theme3dSlotConfig {
                     metric: None,
                     source: Some(lianli_shared::media::SensorSourceConfig::Constant { value }),

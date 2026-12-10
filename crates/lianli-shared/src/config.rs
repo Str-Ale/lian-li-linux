@@ -86,6 +86,15 @@ impl LcdConfig {
         self.custom_h264.unwrap_or(true)
     }
 
+    /// A 3D theme is stored as a video entry carrying `theme3d`, so daemons
+    /// without 3D theme support still load the config and play the video.
+    pub fn theme3d_settings(&self) -> Option<&crate::theme3d::Theme3dSettings> {
+        match self.media_type {
+            MediaType::Video => self.theme3d.as_ref(),
+            _ => None,
+        }
+    }
+
     pub fn device_id(&self) -> String {
         if let Some(serial) = &self.serial {
             format!("serial:{serial}")
@@ -128,7 +137,7 @@ impl LcdConfig {
         let device_id = self.device_id();
 
         match self.media_type {
-            MediaType::Image | MediaType::Video | MediaType::Gif | MediaType::Theme3d => {
+            MediaType::Image | MediaType::Video | MediaType::Gif => {
                 self.path
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("LCD[{device_id}] requires a media path"))?;
@@ -146,7 +155,7 @@ impl LcdConfig {
                 })?;
                 descriptor.validate_settings()?;
             }
-            MediaType::Doublegauge | MediaType::Cooler => {}
+            MediaType::Doublegauge | MediaType::Cooler | MediaType::Theme3d => {}
             MediaType::Custom => {
                 if self
                     .template_id
@@ -453,6 +462,9 @@ impl AppConfig {
             }
 
             device.resolve_paths(&base_dir);
+            if device.media_type == MediaType::Theme3d {
+                crate::theme3d::migrate_legacy_entry(device);
+            }
 
             if let Some(sensor) = &mut device.sensor {
                 // Preserve the legacy sensor cadence in the shared LCD field.

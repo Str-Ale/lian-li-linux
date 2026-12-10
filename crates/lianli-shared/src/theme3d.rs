@@ -1,4 +1,5 @@
-use crate::media::SensorSourceConfig;
+use crate::config::LcdConfig;
+use crate::media::{MediaType, SensorSourceConfig};
 use crate::sensors::SensorCategory;
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -46,6 +47,8 @@ pub struct Theme3dBar {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct Theme3dSettings {
+    #[serde(default)]
+    pub theme: String,
     #[serde(default)]
     pub slots: Vec<Theme3dSlotConfig>,
 }
@@ -234,6 +237,69 @@ pub fn load_manifest(theme_json: &Path) -> Result<Theme3dManifest> {
     Ok(manifest)
 }
 
+/// The 3D theme library a daemon reads: `3d-themes` beside its config file.
+pub fn library_folder(config_path: &Path) -> PathBuf {
+    config_path
+        .parent()
+        .unwrap_or(Path::new("."))
+        .join(THEME3D_DIR_NAME)
+}
+
+/// Finds the manifest of a 3D theme entry: the theme's folder in the library
+/// first, then the theme.json beside the entry's video.
+pub fn resolve_manifest(
+    library: &Path,
+    settings: &Theme3dSettings,
+    video: Option<&Path>,
+) -> Result<PathBuf> {
+    let in_library = is_bare_file_name(&settings.theme)
+        .then(|| library.join(&settings.theme).join("theme.json"));
+    let beside_video = video.map(|path| path.with_file_name("theme.json"));
+    if let Some(found) = in_library
+        .into_iter()
+        .chain(beside_video)
+        .find(|path| path.is_file())
+    {
+        return Ok(found);
+    }
+    if settings.theme.is_empty() {
+        bail!("The 3D theme entry names no theme. Choose the theme again");
+    }
+    bail!(
+        "3D theme '{}' is not in the theme library {library}. Import it with: hs2-3d-import --dest {library}",
+        settings.theme,
+        library = library.display()
+    )
+}
+
+/// Rewrites a pre-release `"type": "theme3d"` entry, whose path named the
+/// theme.json, into the video entry that daemons without 3D themes can load.
+pub(crate) fn migrate_legacy_entry(lcd: &mut LcdConfig) {
+    let manifest = lcd
+        .path
+        .as_deref()
+        .and_then(|path| load_manifest(path).ok());
+    let (theme, video) = match manifest {
+        Some(manifest) => (manifest.id, manifest.video_mp4),
+        None => {
+            let folder = lcd
+                .path
+                .as_deref()
+                .and_then(Path::parent)
+                .and_then(Path::file_name)
+                .and_then(|name| name.to_str());
+            (
+                folder.unwrap_or_default().to_owned(),
+                "video.mp4".to_owned(),
+            )
+        }
+    };
+    lcd.media_type = MediaType::Video;
+    lcd.path = lcd.path.take().map(|path| path.with_file_name(video));
+    let slots = lcd.theme3d.take().map(|old| old.slots).unwrap_or_default();
+    lcd.theme3d = Some(Theme3dSettings { theme, slots });
+}
+
 pub fn list_themes(themes_dir: &Path) -> Vec<(PathBuf, Theme3dManifest)> {
     let Ok(entries) = std::fs::read_dir(themes_dir) else {
         return Vec::new();
@@ -252,8 +318,6 @@ pub fn list_themes(themes_dir: &Path) -> Vec<(PathBuf, Theme3dManifest)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::LcdConfig;
-    use crate::media::MediaType;
 
     const MANIFEST: &str = r#"{"version":1,"id":"3D9tech","name":"3D9tech","fps":25.0,"video":"video.h264",
       "video_mp4":"video.mp4","preview":"preview.jpg","hide_ranges":[[150,308]],
@@ -355,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn old_lcd_config_loads_and_theme3d_round_trips() {
+    fn theme3d_entries_round_trip_and_only_video_entries_play_them() {
         let old: LcdConfig =
             serde_json::from_str(r#"{"index":0,"type":"color","rgb":[1,2,3]}"#).unwrap();
         assert!(old.theme3d.is_none());
@@ -363,15 +427,15 @@ mod tests {
 
         let json = serde_json::json!({
             "index": 0,
-            "type": "theme3d",
-            "path": "/x/theme.json",
-            "theme3d": {"slots": [{"metric": "CPUTEMP", "source": null, "bar_max": null}]}
+            "type": "video",
+            "path": "/x/3D9tech/video.mp4",
+            "theme3d": {"theme": "3D9tech", "slots": [{"metric": "CPUTEMP", "source": null, "bar_max": null}]}
         });
-        let cfg: LcdConfig = serde_json::from_value(json).unwrap();
-        assert_eq!(cfg.media_type, MediaType::Theme3d);
-        let slots = &cfg.theme3d.as_ref().unwrap().slots;
-        assert_eq!(slots[0].metric.as_deref(), Some("CPUTEMP"));
-        assert!(slots[0].source.is_none() && slots[0].bar_max.is_none());
+        let mut cfg: LcdConfig = serde_json::from_value(json).unwrap();
+        let settings = cfg.theme3d_settings().unwrap();
+        assert_eq!(settings.theme, "3D9tech");
+        assert_eq!(settings.slots[0].metric.as_deref(), Some("CPUTEMP"));
+        assert!(settings.slots[0].source.is_none() && settings.slots[0].bar_max.is_none());
         let reparsed: LcdConfig =
             serde_json::from_value(serde_json::to_value(&cfg).unwrap()).unwrap();
         assert_eq!(
@@ -379,6 +443,63 @@ mod tests {
             serde_json::to_value(&cfg).unwrap()
         );
         assert!(cfg.validate_settings().is_ok());
+
+        cfg.media_type = MediaType::Image;
+        assert!(cfg.theme3d_settings().is_none());
+
+        let legacy: LcdConfig = serde_json::from_value(serde_json::json!({
+            "index": 0, "type": "theme3d", "path": "/x/theme.json", "theme3d": {"slots": []}
+        }))
+        .unwrap();
+        assert_eq!(legacy.theme3d.as_ref().unwrap().theme, "");
+        assert!(legacy.theme3d_settings().is_none());
+    }
+
+    #[test]
+    fn manifest_resolution_prefers_the_library_then_the_video_folder() {
+        let library = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        for root in [library.path(), elsewhere.path()] {
+            std::fs::create_dir(root.join("3D9tech")).unwrap();
+            std::fs::write(root.join("3D9tech/theme.json"), MANIFEST).unwrap();
+        }
+        let settings = |theme: &str| Theme3dSettings {
+            theme: theme.into(),
+            slots: Vec::new(),
+        };
+        let copied_video = elsewhere.path().join("3D9tech/video.mp4");
+        let resolve = |theme: &str, video: Option<&Path>| {
+            resolve_manifest(library.path(), &settings(theme), video)
+        };
+
+        assert_eq!(
+            resolve("3D9tech", Some(&copied_video)).unwrap(),
+            library.path().join("3D9tech/theme.json")
+        );
+        assert_eq!(
+            resolve("3D1Wave", Some(&copied_video)).unwrap(),
+            elsewhere.path().join("3D9tech/theme.json")
+        );
+        let sibling = elsewhere.path().file_name().unwrap().to_str().unwrap();
+        let absolute = elsewhere.path().join("3D9tech");
+        for escaping in [
+            format!("../{sibling}/3D9tech"),
+            absolute.display().to_string(),
+        ] {
+            assert!(resolve(&escaping, None).is_err(), "{escaping}");
+        }
+
+        let error = resolve("3D1Wave", Some(Path::new("/nowhere/video.mp4")))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("'3D1Wave'"), "{error}");
+        assert!(
+            error.contains(&format!(
+                "hs2-3d-import --dest {}",
+                library.path().display()
+            )),
+            "{error}"
+        );
     }
 
     #[test]

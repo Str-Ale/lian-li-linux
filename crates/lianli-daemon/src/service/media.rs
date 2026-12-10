@@ -138,6 +138,7 @@ impl ServiceManager {
             templates,
             default_fps: cfg.default_fps,
             hardware_video: cfg.hardware_video,
+            theme3d_library: lianli_shared::theme3d::library_folder(&self.config_path),
         });
         self.ipc.state.lock().telemetry.media_preparation = cfg
             .lcds

@@ -30,7 +30,7 @@ use lianli_shared::config::{ConfigKey, LcdConfig};
 use lianli_shared::media::MediaType;
 use lianli_shared::screen::ScreenInfo;
 use lianli_shared::template::{LcdTemplate, TemplateBackground};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -88,6 +88,11 @@ pub fn prepare_media_asset(
 ) -> Result<MediaAssetKind, MediaError> {
     let control = control.into();
     control.check()?;
+    if cfg.theme3d_settings().is_some() {
+        return Err(MediaError::InvalidConfig(
+            "3D theme entries are prepared with prepare_theme3d_asset".into(),
+        ));
+    }
     if cfg.media_type != MediaType::Custom {
         let dependencies = lianli_shared::media_dependencies::lcd_dependencies(cfg, user_templates)
             .map_err(|error| MediaError::InvalidConfig(error.to_string()))?;
@@ -202,20 +207,10 @@ pub fn prepare_media_asset(
             "Doublegauge/Cooler are retired; this LCD should have been migrated to Custom on load"
                 .into(),
         )),
-        MediaType::Theme3d => {
-            if *screen != ScreenInfo::HYDROSHIFT2_OLED_CURVE {
-                return Err(MediaError::InvalidConfig(
-                    "3D themes need the HydroShift II OLED Curve".into(),
-                ));
-            }
-            let path = cfg.path.as_ref().ok_or(MediaError::InvalidConfig(
-                "3D theme entry requires a 'path' to its theme.json".into(),
-            ))?;
-            let asset = Theme3dAsset::load(path, cfg.theme3d.as_ref(), all_sensors)?;
-            Ok(MediaAssetKind::Theme3d {
-                asset: Arc::new(asset),
-            })
-        }
+        MediaType::Theme3d => Err(MediaError::InvalidConfig(
+            "The theme3d type is retired; this LCD should have been migrated to a video entry on load"
+                .into(),
+        )),
         MediaType::Custom => {
             let template_id = cfg.template_id.as_deref().ok_or_else(|| {
                 MediaError::InvalidConfig("custom entry requires a 'template_id' field".into())
@@ -257,4 +252,46 @@ pub fn prepare_media_asset(
             Ok(MediaAssetKind::Custom { asset })
         }
     }
+}
+
+/// Prepares a 3D theme entry. The theme is looked up by id in `library`
+/// before the folder of the entry's video, so the video may be a copy.
+pub fn prepare_theme3d_asset(
+    cfg: &LcdConfig,
+    library: &Path,
+    screen: &ScreenInfo,
+    all_sensors: &[SensorInfo],
+    control: impl Into<PreparationControl>,
+) -> Result<MediaAssetKind, MediaError> {
+    let control = control.into();
+    control.check()?;
+    let settings = cfg
+        .theme3d_settings()
+        .ok_or_else(|| MediaError::InvalidConfig("LCD entry is not a 3D theme".into()))?;
+    let dependencies = lianli_shared::media_dependencies::lcd_dependencies(cfg, &[])
+        .map_err(|error| MediaError::InvalidConfig(error.to_string()))?;
+    asset_access::validate_dependencies(&dependencies, &control)?;
+    let curve = ScreenInfo {
+        h264: screen.h264,
+        ..ScreenInfo::HYDROSHIFT2_OLED_CURVE
+    };
+    if *screen != curve {
+        return Err(MediaError::InvalidConfig(
+            "3D themes need the HydroShift II OLED Curve".into(),
+        ));
+    }
+    if !screen.h264 {
+        return Err(MediaError::InvalidConfig(
+            "3D themes need H.264 streaming. Turn on 'Use H.264' for this screen on the Devices page"
+                .into(),
+        ));
+    }
+    let theme_json =
+        lianli_shared::theme3d::resolve_manifest(library, settings, cfg.path.as_deref())
+            .map_err(|error| MediaError::InvalidConfig(format!("{error:#}")))?;
+    control.check()?;
+    let asset = Theme3dAsset::load(&theme_json, Some(settings), all_sensors)?;
+    Ok(MediaAssetKind::Theme3d {
+        asset: Arc::new(asset),
+    })
 }
