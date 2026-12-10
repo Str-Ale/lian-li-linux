@@ -1,0 +1,34 @@
+# Disclaimer
+
+This fork of [Lian Li Linux](https://github.com/sgtaziz/lian-li-linux) adds experimental 3D themes, screen motor control and Hyprland desktop-mode rotation for the HydroShift II OLED Curve AIO. They were tested on one unit; most hardware checks are pending. It is meant for personal use on hardware you own. **Use it at your own risk.**
+
+## No warranty or liability
+
+This fork is provided **"as is", without warranty of any kind**. The MIT [LICENSE](LICENSE) says the same. The fork's own changes are provided under the same MIT license as upstream. Compatibility with any product, firmware revision or Linux distribution is not guaranteed.
+
+As far as the law allows, no upstream or fork author or contributor is liable for any damage or loss connected with this fork or its use. This includes hardware damage or wear, data loss, downtime, fire or property damage, and third-party claims.
+
+## Risks
+
+Device protocols are reverse-engineered. Behavior can differ from L-Connect 3 and between firmware revisions. Brightness, screen position and other device state survive daemon restarts.
+
+The screen motors do not report their position. The daemon tracks only its own moves, so a screen moved any other way (L-Connect 3, by hand, a blocked move, a remount) makes the next move start from a wrong position. That move can drive the screen into an end stop, the case, cables, the GPU or a side panel. Nothing detects collisions or stalls. Calibration deliberately drives both motors against their end stops.
+
+## Your responsibilities
+
+You are solely responsible for your hardware, its cooling and your use of this fork.
+
+- Monitor your temperatures. Do not rely on the [cooling fail-safe](README.md#cooling-safety) alone: it needs the daemon running and cannot correct a speed set too low.
+- Never control the device from L-Connect 3 (including in a VM) and this daemon at the same time.
+- Clear the screen's path before you calibrate or move it.
+- Recalibrate after using L-Connect 3, and after a move by hand, a blocked move or a remount.
+
+## Third parties
+
+3D theme videos, sprites and templates belong to Lian Li or its licensors. This fork neither distributes nor licenses them. You import them from your own L-Connect 3 installation and must have the right to use them.
+
+Lian Li, L-Connect and HydroShift are trademarks of their owners. This fork is not affiliated with, sponsored or endorsed by Lian Li or the upstream maintainer, sgtaziz.
+
+## Acceptance
+
+By using this fork, you accept this disclaimer. If you disagree, do not use it. This file supplements the [LICENSE](LICENSE) without replacing it.

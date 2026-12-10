@@ -9,6 +9,14 @@
   Fan speed control, RGB/LED effects, LCD streaming, and sensor gauges for all Lian Li devices.
 </p>
 
+> [!WARNING]
+> This is a fork of [sgtaziz/lian-li-linux](https://github.com/sgtaziz/lian-li-linux) with
+> experimental HydroShift II OLED Curve features: 3D themes, screen motor control and Hyprland
+> desktop-mode rotation. It is not affiliated with Lian Li or the upstream project. The screen
+> motors have no position feedback. Use this fork at your own risk, and read
+> [DISCLAIMER.md](DISCLAIMER.md) and [the OLED Curve guide](docs/hs2-oled-curve.md) first. The
+> packages listed further down install upstream, not this fork.
+
 <table>
   <tr>
     <td><img src="docs/screenshots/devices.png" alt="Devices page with connected hardware, temperatures and device cards"></td>
@@ -132,6 +140,10 @@ The RGB page offers software effects for supported wireless devices and verified
 Wireless devices and compatible wired receivers loop uploaded animations. Other supported wired LED controllers receive frames from the daemon, capped at 20 fps, and require the daemon to remain running. Large uploads may use fewer frames to fit device memory without changing the animation duration. Hardware effect controllers such as TL retain their existing modes.
 
 ## Installing
+
+The packages below install upstream Lian Li Linux, without this fork's HydroShift II OLED
+Curve features. To install the fork, follow
+[Installing the fork](docs/hs2-oled-curve.md#installing-the-fork).
 
 ### Arch Linux (AUR)
 
@@ -267,6 +279,9 @@ Generative AI helped analyze USB captures and vendor software to work out device
 protocols, and helped build the Vue frontend. All AI output is reviewed before it is
 committed. Protocols for the maintainer's own devices were validated on real hardware;
 others rely on community testing, so bug reports are welcome.
+
+This fork's HydroShift II OLED Curve features were written and reviewed by an AI coding
+agent and tested on one unit by the fork's owner.
 
 ## License
 
