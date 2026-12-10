@@ -1,10 +1,15 @@
 use super::SharedState;
 use crate::state_backups::{self, Locations};
+use anyhow::Context;
 use lianli_shared::backups::BackupTarget;
+use lianli_shared::config::AppConfig;
 use lianli_shared::ipc::IpcResponse;
+use lianli_shared::media::MediaType;
 use lianli_shared::ui_message::{UiError, UiMessage};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use tracing::warn;
 
 static RUNNING: AtomicBool = AtomicBool::new(false);
 struct Running;
@@ -56,8 +61,11 @@ pub fn run(state: &SharedState, operation: Operation, tx: super::EventSender) ->
         .spawn(move || {
             let _running = running;
             let result = match operation {
-                Operation::Restore { target, sha256 } => state_backups::restore(&locations, target, &sha256)
+                Operation::Restore { target, sha256 } => state_backups::restore(&locations, target.clone(), &sha256)
                     .and_then(|()| {
+                        if target == BackupTarget::Configuration {
+                            save_pre_release_entries_converted(&locations.config);
+                        }
                         tx.send(crate::service::DaemonEvent::IpcUpdate).map_err(|_| UiError::new(UiMessage::new("daemon.backups.reloadNotConfirmed"), "Backup was restored on disk, but the daemon stopped before reload. Reconnect and review settings"))?;
                         Ok(IpcResponse::ok(serde_json::json!(null)))
                     }),
@@ -82,4 +90,50 @@ pub fn run(state: &SharedState, operation: Operation, tx: super::EventSender) ->
     }
     // A stalled operation retains its worker and write permit after the IPC deadline.
     receiver.recv_timeout(Duration::from_secs(3)).unwrap_or_else(|_| IpcResponse::error_ui("Backup operation did not finish within three seconds and may still complete. Check state storage and reconnect to review settings before retrying", UiMessage::new("daemon.backups.unconfirmed")))
+}
+
+/// Daemons without 3D themes reject a config.json that holds a pre-release
+/// "type": "theme3d" entry, and a restored backup can hold one. Saving the
+/// restored file as loaded converts it, as the next save would.
+fn save_pre_release_entries_converted(config: &Path) {
+    let holds_pre_release = |bytes: &[u8]| {
+        serde_json::from_slice::<AppConfig>(bytes).is_ok_and(|saved| {
+            saved
+                .lcds
+                .iter()
+                .any(|lcd| lcd.media_type == MediaType::Theme3d)
+        })
+    };
+    let result = state_backups::read_bytes(config).and_then(|restored| {
+        if !holds_pre_release(&restored) {
+            return Ok(());
+        }
+        crate::persistence::update_json(config, |current| {
+            let current = current
+                .filter(|current| holds_pre_release(current))
+                .context("Configuration changed after the restore")?;
+            Ok(AppConfig::from_reader(current, config)?.0)
+        })
+    });
+    if let Err(error) = result {
+        warn!("Could not convert pre-release 3D theme entries in the restored configuration: {error:#}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_restored_configuration_without_pre_release_entries_is_left_byte_for_byte() {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config.json");
+        let restored =
+            br#"{"default_fps": 20, "lcds": [{"index": 0, "type": "color", "rgb": [1, 2, 3]}]}"#;
+        serde_json::from_slice::<AppConfig>(restored).unwrap();
+        std::fs::write(&config, restored).unwrap();
+        save_pre_release_entries_converted(&config);
+        assert_eq!(std::fs::read(&config).unwrap(), restored);
+        assert!(!crate::persistence::backup_path(&config).exists());
+    }
 }

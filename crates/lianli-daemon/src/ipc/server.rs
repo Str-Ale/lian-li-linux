@@ -1083,6 +1083,57 @@ mod tests {
     }
 
     #[test]
+    fn restoring_a_pre_release_configuration_backup_saves_its_3d_theme_entry_as_a_video_entry() {
+        use sha2::{Digest, Sha256};
+        let root = tempfile::tempdir().unwrap();
+        let theme = root.path().join("3d-themes/3D9tech");
+        fs::create_dir_all(&theme).unwrap();
+        fs::write(
+            theme.join("theme.json"),
+            r#"{"version":1,"id":"3D9tech","name":"3D9tech","fps":25.0,"video":"video.h264",
+                "video_mp4":"video.mp4","preview":"preview.jpg","labels":[],"units":[],"slots":[]}"#,
+        )
+        .unwrap();
+        let path = root.path().join("config.json");
+        let replaced = br#"{"default_fps": 30}"#;
+        fs::write(&path, replaced).unwrap();
+        let backup = serde_json::to_vec(&serde_json::json!({"lcds": [{
+            "index": 0, "type": "theme3d", "path": theme.join("theme.json"),
+            "theme3d": {"slots": [{"metric": "CPUTEMP", "source": null, "bar_max": 90.0}]}
+        }]}))
+        .unwrap();
+        fs::write(crate::persistence::backup_path(&path), &backup).unwrap();
+        let state = Arc::new(Mutex::new(DaemonState::new(path.clone())));
+        let (tx, rx) = std::sync::mpsc::channel();
+
+        let response = handle_request(
+            IpcRequest::RestoreStateBackup {
+                target: lianli_shared::backups::BackupTarget::Configuration,
+                sha256: format!("{:x}", Sha256::digest(&backup)),
+            },
+            &state,
+            tx.into(),
+        );
+        assert!(matches!(response, IpcResponse::Ok { .. }), "{response:?}");
+        assert!(matches!(rx.try_recv(), Ok(DaemonEvent::IpcUpdate)));
+
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        let lcd = &saved["lcds"][0];
+        assert_eq!(lcd["type"], "video", "{saved}");
+        assert_eq!(lcd["path"], serde_json::json!(theme.join("video.mp4")));
+        assert_eq!(lcd["theme3d"]["theme"], "3D9tech");
+        assert_eq!(lcd["theme3d"]["slots"][0]["bar_max"], 90.0);
+        assert_eq!(
+            fs::read(crate::persistence::backup_path(&path)).unwrap(),
+            backup
+        );
+        assert_eq!(
+            fs::read(crate::persistence::state_backup_path(&path, true)).unwrap(),
+            replaced
+        );
+    }
+
+    #[test]
     fn identity_reports_launch_scope_without_changing_ping_or_queueing_work() {
         let root = tempfile::tempdir().unwrap();
         let mut daemon = DaemonState::new("/custom/config.json".into());
