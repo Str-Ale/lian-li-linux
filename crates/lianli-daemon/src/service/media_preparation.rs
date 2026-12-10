@@ -1,6 +1,7 @@
 use super::DaemonEvent;
 use lianli_media::{prepare_media_asset, MediaAsset, MediaAssetKind, PreparationControl};
 use lianli_shared::config::{ConfigKey, LcdConfig};
+use lianli_shared::media::MediaType;
 use lianli_shared::screen::ScreenInfo;
 use lianli_shared::template::LcdTemplate;
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError};
@@ -169,12 +170,11 @@ fn prepare(
     }) else {
         return;
     };
-    let sensors = if request.jobs.iter().any(|job| {
-        matches!(
-            job.config.media_type,
-            lianli_shared::media::MediaType::Sensor | lianli_shared::media::MediaType::Custom
-        )
-    }) {
+    let sensors = if request
+        .jobs
+        .iter()
+        .any(|job| media_needs_sensors(job.config.media_type))
+    {
         lianli_shared::sensors::enumerate_sensors()
     } else {
         Vec::new()
@@ -244,6 +244,13 @@ fn prepare(
     }
 }
 
+fn media_needs_sensors(media_type: MediaType) -> bool {
+    matches!(
+        media_type,
+        MediaType::Sensor | MediaType::Custom | MediaType::Theme3d
+    )
+}
+
 fn deliver(
     sender: &SyncSender<PreparedMedia>,
     mut result: PreparedMedia,
@@ -282,6 +289,16 @@ mod tests {
             templates: Vec::new(),
             default_fps: 30.0,
             hardware_video: false,
+        }
+    }
+
+    #[test]
+    fn media_that_reads_sensors_gets_the_enumerated_list() {
+        for media_type in [MediaType::Sensor, MediaType::Custom, MediaType::Theme3d] {
+            assert!(media_needs_sensors(media_type), "{media_type:?}");
+        }
+        for media_type in [MediaType::Image, MediaType::Video, MediaType::Color] {
+            assert!(!media_needs_sensors(media_type), "{media_type:?}");
         }
     }
 
