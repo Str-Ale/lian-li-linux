@@ -276,6 +276,30 @@ pub fn lcd_dependencies(
                 })?;
             dependencies = template_dependencies_for(template, Some(&owner));
         }
+        MediaType::Theme3d => {
+            let path = config.path.clone().ok_or_else(|| {
+                lcd_error(
+                    "status.mediaAccess.noMediaPath",
+                    format!("{owner} has no media path"),
+                )
+            })?;
+            let video = crate::theme3d::load_manifest(&path)
+                .map(|manifest| manifest.video)
+                .unwrap_or_else(|_| "video.h264".to_string());
+            let video_path = path.with_file_name(video);
+            dependencies.push(AssetDependency {
+                path,
+                owner: owner.clone(),
+                owner_ui: None,
+                kind: AssetKind::File,
+            });
+            dependencies.push(AssetDependency {
+                path: video_path,
+                owner,
+                owner_ui: None,
+                kind: AssetKind::Video,
+            });
+        }
         MediaType::Color | MediaType::Doublegauge | MediaType::Cooler => {}
     }
     Ok(dependencies)
@@ -367,5 +391,37 @@ mod tests {
         assert!(validate_dependency_input(&[lcd.clone()], &[]).is_err());
         lcd.path = Some("x".repeat(4097).into());
         assert!(validate_dependency_paths(&lcd_dependencies(&lcd, &[]).unwrap()).is_err());
+    }
+
+    #[test]
+    fn theme3d_dependencies_name_both_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest = r#"{"version":1,"id":"t","name":"t","fps":25.0,"video":"clip.h264","video_mp4":"m.mp4","preview":"p.jpg","labels":[],"units":[],"slots":[]}"#;
+        std::fs::write(dir.path().join("theme.json"), manifest).unwrap();
+        let theme_json = dir.path().join("theme.json");
+        let mut config: LcdConfig = serde_json::from_value(serde_json::json!({
+            "type": "theme3d", "index": 0, "path": theme_json
+        }))
+        .unwrap();
+        let dependencies = lcd_dependencies(&config, &[]).unwrap();
+        let summary: Vec<_> = dependencies
+            .iter()
+            .map(|d| (d.path.clone(), d.kind))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (theme_json.clone(), AssetKind::File),
+                (dir.path().join("clip.h264"), AssetKind::Video),
+            ]
+        );
+
+        std::fs::write(&theme_json, "garbage").unwrap();
+        let fallback = lcd_dependencies(&config, &[]).unwrap();
+        assert_eq!(fallback[1].path, dir.path().join("video.h264"));
+
+        config.path = None;
+        let error = lcd_dependencies(&config, &[]).unwrap_err();
+        assert_eq!(error.message.key, "status.mediaAccess.noMediaPath");
     }
 }

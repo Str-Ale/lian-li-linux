@@ -197,6 +197,9 @@ pub fn prepare_media_asset(
             "Doublegauge/Cooler are retired; this LCD should have been migrated to Custom on load"
                 .into(),
         )),
+        MediaType::Theme3d => Err(MediaError::InvalidConfig(
+            "3D theme support is not built yet".into(),
+        )),
         MediaType::Custom => {
             let template_id = cfg.template_id.as_deref().ok_or_else(|| {
                 MediaError::InvalidConfig("custom entry requires a 'template_id' field".into())

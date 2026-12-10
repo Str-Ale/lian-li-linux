@@ -51,6 +51,8 @@ pub struct LcdConfig {
     pub brightness: Option<u8>,
     #[serde(default, skip_serializing_if = "MediaFraming::is_default")]
     pub framing: MediaFraming,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme3d: Option<crate::theme3d::Theme3dSettings>,
 }
 
 impl LcdConfig {
@@ -126,7 +128,7 @@ impl LcdConfig {
         let device_id = self.device_id();
 
         match self.media_type {
-            MediaType::Image | MediaType::Video | MediaType::Gif => {
+            MediaType::Image | MediaType::Video | MediaType::Gif | MediaType::Theme3d => {
                 self.path
                     .as_ref()
                     .ok_or_else(|| anyhow::anyhow!("LCD[{device_id}] requires a media path"))?;

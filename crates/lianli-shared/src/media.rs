@@ -13,6 +13,7 @@ pub enum MediaType {
     Doublegauge,
     Cooler,
     Custom,
+    Theme3d,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
