@@ -39,9 +39,25 @@ const SPEED_CALIBRATE: u8 = 2;
 const BUSY_RETRY: Duration = Duration::from_millis(500);
 const BUSY_TIMEOUT: Duration = Duration::from_secs(25);
 const POSITION_FILE: &str = "hs2-screen-position.json";
+const BUSY: &str = "The screen is already moving";
 
 static MOVING: AtomicBool = AtomicBool::new(false);
 static LAST_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/// Exclusive use of the screen motors, released when dropped.
+struct Claim;
+
+impl Claim {
+    fn take() -> Option<Self> {
+        (!MOVING.swap(true, Ordering::AcqRel)).then_some(Self)
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        MOVING.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 struct Position {
@@ -182,23 +198,28 @@ fn find(
     })
 }
 
-/// Runs `job` on a worker thread unless the screen is already moving.
+fn set_last_error(message: Option<String>) {
+    *LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = message;
+}
+
+/// Runs `job` on a worker thread that keeps `claim` until the job ends.
 fn spawn(
     label: &'static str,
+    claim: Claim,
     job: impl FnOnce() -> Result<()> + Send + 'static,
 ) -> Result<(), IpcResponse> {
-    if MOVING.swap(true, Ordering::AcqRel) {
-        return Err(error("The screen is already moving"));
-    }
-    *LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    thread::spawn(move || {
-        if let Err(e) = job() {
-            warn!("HS2 screen {label} failed: {e:#}");
-            *LAST_ERROR.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{e:#}"));
-        }
-        MOVING.store(false, Ordering::Release);
-    });
-    Ok(())
+    set_last_error(None);
+    thread::Builder::new()
+        .name("screen-motor".to_string())
+        .spawn(move || {
+            if let Err(e) = job() {
+                warn!("HS2 screen {label} failed: {e:#}");
+                set_last_error(Some(format!("{e:#}")));
+            }
+            drop(claim);
+        })
+        .map(|_detached| ())
+        .map_err(|e| error(format!("Could not start the screen {label}: {e}")))
 }
 
 fn describe(device_id: &str, position: Option<Position>) -> serde_json::Value {
@@ -228,6 +249,9 @@ pub fn calibrate(state: &SharedState, device_id: Option<String>) -> IpcResponse 
         Err(response) => return response,
     };
     let path = position_path(state);
+    let Some(claim) = Claim::take() else {
+        return error(BUSY);
+    };
     let job = move || {
         // Unknown until the last move is accepted.
         save(&path, None)?;
@@ -244,7 +268,7 @@ pub fn calibrate(state: &SharedState, device_id: Option<String>) -> IpcResponse 
         info!("HS2 screen calibrated");
         Ok(())
     };
-    match spawn("calibration", job) {
+    match spawn("calibration", claim, job) {
         Ok(()) => IpcResponse::ok(serde_json::json!({ "accepted": true, "device_id": id })),
         Err(response) => response,
     }
@@ -267,6 +291,9 @@ pub fn set_position(
         Err(response) => return response,
     };
     let path = position_path(state);
+    let Some(claim) = Claim::take() else {
+        return error(BUSY);
+    };
     let Some(current) = load(&path) else {
         return error("The screen position is unknown: run calibration first");
     };
@@ -287,7 +314,7 @@ pub fn set_position(
         }
         Ok(())
     };
-    match spawn("move", job) {
+    match spawn("move", claim, job) {
         Ok(()) => IpcResponse::ok(serde_json::json!({
             "accepted": true,
             "device_id": id,
@@ -409,5 +436,13 @@ mod tests {
         assert_eq!(load_steps(0, 9800), None);
         assert_eq!(load_steps(-1, 0), None);
         assert_eq!(load_text("{\"tilt_steps\": 0"), None);
+    }
+
+    #[test]
+    fn the_screen_claim_is_exclusive_until_dropped() {
+        let claim = Claim::take().expect("the screen is free");
+        assert!(Claim::take().is_none());
+        drop(claim);
+        assert!(Claim::take().is_some());
     }
 }
