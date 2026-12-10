@@ -6,7 +6,8 @@
   hs2-motor angle 30             tilt in degrees (0-45); +5 / -5 for relative
   hs2-motor height 60            height in percent (0-100); +10 / -10 for relative
   hs2-motor set 30 60            angle and height together
-Add --no-wait to return before the movement finishes.
+Moves and calibration wait until the daemon expects the screen to have stopped, and exit
+with an error if they failed. Add --no-wait to return once the daemon has started them.
 
 The motors cannot report their position, so the daemon remembers the last move. Keep the
 screen's path clear, and calibrate again after L-Connect 3, a remount or an interrupted
@@ -19,6 +20,10 @@ import sys
 import time
 
 SOCKET = os.path.join(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}"), "lianli-daemon.sock")
+BUSY = "The screen is already moving"
+# The longest a daemon job lasts: up to three commands, each retried for 25 s while its
+# motor stays busy, then up to 10 s for the screen to stop.
+WAIT_LIMIT = 90
 
 
 def call(method, params=None):
@@ -53,35 +58,37 @@ def status():
 
 
 def show(pos):
-    if not pos["calibrated"]:
+    if pos["moving"]:
+        print("The screen is moving.")
+    elif not pos["calibrated"]:
         print("Position unknown: run `hs2-motor calibrate` first.")
     else:
-        print(f"Angle {pos['angle']:g}° (0-{pos['angle_max']:g}), height {pos['height']:g}%"
-              + ("  [moving]" if pos["moving"] else ""))
-    if pos.get("last_error"):
-        print(f"Last error: {pos['last_error']}")
+        print(f"Angle {pos['angle']:g}° (0-{pos['angle_max']:g}), height {pos['height']:g}%")
 
 
 def wait():
-    deadline = time.monotonic() + 45
-    while time.monotonic() < deadline:
+    deadline = time.monotonic() + WAIT_LIMIT
+    while True:
         pos = status()
         if not pos["moving"]:
             return pos
+        if time.monotonic() >= deadline:
+            sys.exit(f"hs2-motor: the screen is still moving after {WAIT_LIMIT} s")
         time.sleep(0.5)
-    return status()
 
 
-def value(arg, current, name):
+def value(arg, pos, name):
     try:
         number = float(arg)
     except ValueError:
         sys.exit(f"hs2-motor: {name} must be a number, got {arg!r}")
-    if arg[0] in "+-":
-        if current is None:
-            sys.exit("hs2-motor: position unknown, run `hs2-motor calibrate` first")
-        return current + number
-    return number
+    if arg[0] not in "+-":
+        return number
+    if pos["moving"]:
+        sys.exit(f"hs2-motor: {BUSY}")
+    if pos[name] is None:
+        sys.exit("hs2-motor: position unknown, run `hs2-motor calibrate` first")
+    return pos[name] + number
 
 
 def main(argv):
@@ -92,7 +99,10 @@ def main(argv):
         return
     cmd, rest = args[0], args[1:]
     if cmd == "status" and not rest:
-        show(status())
+        pos = status()
+        show(pos)
+        if pos.get("last_error"):
+            print(f"Last error: {pos['last_error']}")
         return
     if cmd == "calibrate" and not rest:
         guarded("CalibrateScreenPosition", {})
@@ -101,19 +111,23 @@ def main(argv):
         pos = status()
         params = {}
         if cmd in ("angle", "set"):
-            params["angle"] = value(rest[0], pos["angle"], "angle")
+            params["angle"] = value(rest[0], pos, "angle")
         if cmd in ("height", "set"):
-            params["height"] = value(rest[-1], pos["height"], "height")
+            params["height"] = value(rest[-1], pos, "height")
         target = guarded("SetScreenPosition", params)
         print(f"Moving to angle {target['angle']:g}°, height {target['height']:g}%...")
     else:
         sys.exit(__doc__.strip())
-    if not no_wait:
-        show(wait())
+    if no_wait:
+        return
+    pos = wait()
+    show(pos)
+    if pos.get("last_error"):
+        sys.exit(f"hs2-motor: {pos['last_error']}")
 
 
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-    except (ConnectionError, FileNotFoundError) as e:
+    except (ConnectionError, FileNotFoundError, TimeoutError) as e:
         sys.exit(f"hs2-motor: cannot reach lianli-daemon ({e})")
