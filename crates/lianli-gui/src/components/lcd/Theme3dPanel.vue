@@ -5,7 +5,7 @@ import { useTranslate } from "@/i18n";
 import { useConfigStore } from "@/stores/config";
 import { useLcdStore } from "@/stores/lcd";
 import { useTheme3dStore } from "@/stores/theme3d";
-import { enumerateSensorsAsOptions, optionForConfig, decodeOption } from "@/stores/sensorOptions";
+import { enumerateSensorsAsOptions, decodeOption, sourceKey, sourceToConfig } from "@/stores/sensorOptions";
 import { AUTOMATIC_CATEGORIES, barMaxSuffix, metricCategory, metricLabelKey } from "@/utils/theme3dMetrics";
 import NumberField from "@/components/common/NumberField.vue";
 import SensorSelect from "@/components/common/SensorSelect.vue";
@@ -94,7 +94,9 @@ const sensorValues = computed(() =>
   (summary.value?.slots ?? []).map((_, index) => {
     const source = props.entry.theme3d?.slots[index]?.source;
     if (!source) return "";
-    return optionForConfig(config.sensors, source) || MISSING_SENSOR;
+    const key = sourceKey(source);
+    const sensor = config.sensors.find((s) => sourceKey(sourceToConfig(s.source)) === key);
+    return sensor ? JSON.stringify(sensor.source) : MISSING_SENSOR;
   }),
 );
 
