@@ -468,7 +468,7 @@ HS2_3D_THEMES_DIR=/path/to/3d-themes HS2_CAPTURES_DIR=/path/to/captures \
 - They expect 3D9tech, 3D12robotic and 3D13 in the library. The golden test also needs 3D7case and 3D8space.
 - A test fails with "set HS2_3D_THEMES_DIR" or "set HS2_CAPTURES_DIR" when its variable is missing. The golden test fails when a capture file is missing.
 - **Overlay golden test** (`overlay_matches_lconnect_goldens` in `crates/lianli-media/src/theme3d.rs`): compares rendered overlays with three decoded L-Connect overlays (3D9tech at 58, 3D7case and 3D8space at 71) and allows 0.5% of pixels to differ. The capture file names, relative to `HS2_CAPTURES_DIR`, are listed in `GOLDENS`.
-- **Importer tests:** `HS2_LCONNECT_DIR=/path/to/hydroshift-ii-oled-curve python3 -m pytest tools/hs2-3d-import`. They need pytest, Pillow, ffmpeg and ffprobe. Without `HS2_LCONNECT_DIR`, the tests that import themes are skipped.
+- **Importer tests:** `HS2_LCONNECT_DIR=/path/to/hydroshift-ii-oled-curve python3 -m pytest tools/hs2-3d-import`. They need pytest, Pillow, ffmpeg and ffprobe. Without `HS2_LCONNECT_DIR`, the tests that import themes are skipped. They expect 3D9tech, 3D12robotic, 3D13 and 3Dflower in that folder, plus 3D2 and 3D4 for the check that themes without their own video are skipped. A test whose themes are missing is skipped with a message that names them.
 
 To confirm a provisional detail:
 
