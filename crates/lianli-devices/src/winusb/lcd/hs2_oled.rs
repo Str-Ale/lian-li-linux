@@ -11,6 +11,7 @@ use super::trait_::{BoxedWinUsbLcd, WinUsbLcd};
 const WRITE_TIMEOUT: Duration = Duration::from_millis(2_000);
 const READ_TIMEOUT: Duration = Duration::from_millis(200);
 const STOP_CLOCK_ACK_POLLS: u32 = 40;
+const NO_HIDDEN_FRAMES: [u8; 32] = [0; 32];
 
 pub struct Hs2OledWinUsbLcd {
     core: WinUsbLcdCore,
@@ -18,7 +19,7 @@ pub struct Hs2OledWinUsbLcd {
     hide_frames_sent: [u8; 32],
 }
 
-/// HideShowFrames goes out only in `do_init`, so a changed value needs the
+/// HideShowFrames goes out only in `do_init_with`, so a changed value needs the
 /// init again before the next stream, as L-Connect's theme switch does.
 fn stream_init_needed(initialized: bool, sent: &[u8; 32], wanted: &[u8; 32]) -> bool {
     !initialized || sent != wanted
@@ -58,6 +59,10 @@ impl Hs2OledWinUsbLcd {
     }
 
     fn do_init(&mut self) -> Result<()> {
+        self.do_init_with(self.core.shared_transport().hide_frames())
+    }
+
+    fn do_init_with(&mut self, hide_frames: [u8; 32]) -> Result<()> {
         self.core.init_logging();
         self.core.reset_failure_state();
         self.core.read_firmware();
@@ -67,7 +72,6 @@ impl Hs2OledWinUsbLcd {
 
         self.core.stop_playback()?;
 
-        let hide_frames = self.core.shared_transport().hide_frames();
         let hide_show = self
             .core
             .builder_mut()
@@ -99,10 +103,9 @@ impl Hs2OledWinUsbLcd {
         Ok(())
     }
 
-    fn init_for_stream(&mut self) -> Result<()> {
-        let wanted = self.core.shared_transport().hide_frames();
+    fn init_for_stream(&mut self, wanted: [u8; 32]) -> Result<()> {
         if stream_init_needed(self.core.initialized, &self.hide_frames_sent, &wanted) {
-            self.do_init()?;
+            self.do_init_with(wanted)?;
         }
         Ok(())
     }
@@ -168,7 +171,7 @@ impl WinUsbLcd for Hs2OledWinUsbLcd {
         stop: &AtomicBool,
         fps: f32,
     ) -> Result<()> {
-        self.init_for_stream()?;
+        self.init_for_stream(self.core.shared_transport().hide_frames())?;
         self.capture_play_tick();
         self.core.apply_stream_fps(fps)?;
         self.core.stream_h264(
@@ -186,7 +189,9 @@ impl WinUsbLcd for Hs2OledWinUsbLcd {
         stop: &AtomicBool,
         fps: f32,
     ) -> Result<()> {
-        self.init_for_stream()?;
+        // Live streams are never 3D themes. The shared value is left alone so the
+        // daemon stays its only writer and cannot lose a theme's ranges to this thread.
+        self.init_for_stream(NO_HIDDEN_FRAMES)?;
         self.capture_play_tick();
         self.core.apply_stream_fps(fps)?;
         self.core
