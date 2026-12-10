@@ -2558,6 +2558,7 @@ fn make_frame_source(
         MediaAssetKind::Sensor { .. } | MediaAssetKind::Custom { .. } => {
             anyhow::bail!("Media source requires background preparation")
         }
+        MediaAssetKind::Theme3d { .. } => anyhow::bail!("3D theme playback is not wired yet"),
     })
 }
 

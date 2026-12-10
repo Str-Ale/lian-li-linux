@@ -284,8 +284,9 @@ def load_nrbf(path):
     return simplify(resolve(r.parse(), r.objs))
 
 
-def rot_point(x, y):
-    return (H - 1 - y, x)
+def rot_centre(cx, top, sprite_h):
+    # The compositor draws a sprite at centre - size // 2, which puts its landscape top on `top`.
+    return (H - top - (sprite_h + 1) // 2, cx)
 
 
 def rot_rect(x, y, w, h):
@@ -376,9 +377,7 @@ def module_slot(module, cache):
     label_item = next((t for t in texts if t is not unit_item), None)
 
     def centre(item, sprite_h):
-        cx = module["X"] + item["posX"]
-        cy = module["Y"] + item["posY"] + sprite_h / 2
-        return list(rot_point(round(cx), round(cy)))
+        return list(rot_centre(module["X"] + item["posX"], module["Y"] + item["posY"], sprite_h))
 
     label_h = sprite_size(cache, "D3TextCache", metric)[1]
     value_h = sprite_size(cache, "D3Num3BitCache", "8")[1]

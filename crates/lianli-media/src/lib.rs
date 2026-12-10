@@ -15,6 +15,8 @@ pub mod sensor;
 pub mod startup_image;
 mod temporary_media;
 pub use temporary_media::TemporaryMedia;
+pub mod theme3d;
+pub use theme3d::Theme3dAsset;
 pub mod validation;
 pub mod video;
 
@@ -61,6 +63,9 @@ pub enum MediaAssetKind {
     },
     Custom {
         asset: Arc<CustomAsset>,
+    },
+    Theme3d {
+        asset: Arc<Theme3dAsset>,
     },
 }
 
@@ -197,9 +202,20 @@ pub fn prepare_media_asset(
             "Doublegauge/Cooler are retired; this LCD should have been migrated to Custom on load"
                 .into(),
         )),
-        MediaType::Theme3d => Err(MediaError::InvalidConfig(
-            "3D theme support is not built yet".into(),
-        )),
+        MediaType::Theme3d => {
+            if *screen != ScreenInfo::HYDROSHIFT2_OLED_CURVE {
+                return Err(MediaError::InvalidConfig(
+                    "3D themes need the HydroShift II OLED Curve".into(),
+                ));
+            }
+            let path = cfg.path.as_ref().ok_or(MediaError::InvalidConfig(
+                "3D theme entry requires a 'path' to its theme.json".into(),
+            ))?;
+            let asset = Theme3dAsset::load(path, cfg.theme3d.as_ref(), all_sensors)?;
+            Ok(MediaAssetKind::Theme3d {
+                asset: Arc::new(asset),
+            })
+        }
         MediaType::Custom => {
             let template_id = cfg.template_id.as_deref().ok_or_else(|| {
                 MediaError::InvalidConfig("custom entry requires a 'template_id' field".into())

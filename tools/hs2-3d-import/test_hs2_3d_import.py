@@ -8,7 +8,7 @@ import pytest
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).parent))
-from hs2_3d_import import main, rot_point, rot_rect  # noqa: E402
+from hs2_3d_import import main, rot_centre, rot_rect  # noqa: E402
 
 LCONNECT = os.environ.get("HS2_LCONNECT_DIR", "")
 
@@ -23,7 +23,9 @@ def library(tmp_path_factory):
 
 
 def test_rotation_helpers():
-    assert rot_point(0, 0) == (1079, 0)
+    # centre - size // 2 must land the sprite's landscape top edge on `top`, for odd sizes too
+    assert rot_centre(350, 273, 70) == (772, 350)
+    assert rot_centre(348, 94, 85) == (943, 348)
     assert rot_rect(118, 87, 484, 287) == (1080 - 87 - 287, 118, 287, 484)
 
 
@@ -53,9 +55,12 @@ def test_flower_hide_ranges_and_robotic_bar(library):
 
 def test_slot_centres_follow_layout_rule(library):
     slot = json.loads((library / "3D9tech" / "theme.json").read_text())["slots"][0]
-    # module (118, 87); label item at posX 230/posY 7 in the 2288x1080 landscape space
-    assert slot["label_center"][0] == 1079 - round(87 + 7 + 85 / 2)
-    assert slot["label_center"][1] == 118 + 230
+    # module (118, 87) in the 2288x1080 landscape space; posX is an item's centre, posY its
+    # top. Label 85 px tall at posX 230/posY 7, digits 110 px at 231/74, unit 70 px at 232/186.
+    # These match the sprite positions in L-Connect's own 3D9tech overlay to the pixel.
+    assert slot["label_center"] == [1080 - (87 + 7) - 43, 118 + 230]
+    assert slot["value_center"] == [1080 - (87 + 74) - 55, 118 + 231]
+    assert slot["unit_center"] == [1080 - (87 + 186) - 35, 118 + 232]
 
 
 def test_manifests_stay_inside_panel(library):
