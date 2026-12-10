@@ -271,11 +271,25 @@ pub fn resolve_manifest(
     if settings.theme.is_empty() {
         bail!("The 3D theme entry names no theme. Choose the theme again");
     }
+    let folder = library.display().to_string();
     bail!(
-        "3D theme '{}' is not in the theme library {library}. Import it with: hs2-3d-import --dest {library}",
+        "3D theme '{}' is not in the theme library {folder}. Import it with: hs2-3d-import --source <L-Connect hydroshift-ii-oled-curve folder> --dest {}",
         settings.theme,
-        library = library.display()
+        shell_quote(&folder)
     )
+}
+
+/// Quotes like the GUI's import command, so the command can be pasted into a shell.
+fn shell_quote(value: &str) -> String {
+    let plain = !value.is_empty()
+        && value
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c));
+    if plain {
+        value.to_string()
+    } else {
+        format!("'{}'", value.replace('\'', r"'\''"))
+    }
 }
 
 /// Rewrites a pre-release `"type": "theme3d"` entry, whose path named the
@@ -509,12 +523,38 @@ mod tests {
             .to_string();
         assert!(error.contains("'3D1Wave'"), "{error}");
         assert!(
-            error.contains(&format!(
-                "hs2-3d-import --dest {}",
-                library.path().display()
-            )),
+            error.contains(
+                "hs2-3d-import --source <L-Connect hydroshift-ii-oled-curve folder> --dest "
+            ),
             "{error}"
         );
+    }
+
+    #[test]
+    fn a_missing_theme_names_an_import_command_that_works_in_a_shell() {
+        let settings = Theme3dSettings {
+            theme: "3D1Wave".into(),
+            slots: Vec::new(),
+        };
+        for (library, dest) in [
+            ("/var/lib/lianli/3d-themes", "/var/lib/lianli/3d-themes"),
+            (
+                "/home/a b/.config/lianli/3d-themes",
+                "'/home/a b/.config/lianli/3d-themes'",
+            ),
+            ("/home/o'neil/3d-themes", r"'/home/o'\''neil/3d-themes'"),
+        ] {
+            let error = resolve_manifest(Path::new(library), &settings, None)
+                .unwrap_err()
+                .to_string();
+            assert_eq!(
+                error,
+                format!(
+                    "3D theme '3D1Wave' is not in the theme library {library}. Import it with: \
+                     hs2-3d-import --source <L-Connect hydroshift-ii-oled-curve folder> --dest {dest}"
+                )
+            );
+        }
     }
 
     #[test]

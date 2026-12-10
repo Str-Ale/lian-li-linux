@@ -793,8 +793,12 @@ mod tests {
         let missing = prepare(&theme_entry("3D1Wave", &copy), &curve)
             .unwrap_err()
             .to_string();
-        let import = format!("hs2-3d-import --dest {}", library.path().display());
-        assert!(missing.contains(&import), "{missing}");
+        let import = "hs2-3d-import --source <L-Connect hydroshift-ii-oled-curve folder> --dest ";
+        assert!(missing.contains(import), "{missing}");
+        assert!(
+            missing.contains(&library.path().display().to_string()),
+            "{missing}"
+        );
 
         let jpeg = ScreenInfo {
             h264: false,
