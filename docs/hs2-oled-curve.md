@@ -175,7 +175,7 @@ The template then uses that theme's `video.mp4` as an ordinary video background 
 - The first values appear 1-2 s after the video starts.
 - At a theme switch, the old video can briefly show the new theme's numbers.
 - If the stream fails, **Installation Health** shows the error. Fix the cause, then use **Retry failed media** there.
-- Failures seen so far affected only the display: wrong or blank numbers, or a stalled or black LCD until the daemon restarts (`systemctl --user restart lianli-daemon`, or `sudo systemctl restart lianli-daemon-system` for the system service).
+- A failure can also leave wrong or blank numbers, or a stalled or black LCD until the daemon restarts (`systemctl --user restart lianli-daemon`, or `sudo systemctl restart lianli-daemon-system` for the system service).
 - Themes always play in the panel's native orientation. A screen mounted the other way round cannot rotate them.
 - The grid shows still previews. The GUI has no live preview of the values.
 - Temperatures are shown in °C only.
