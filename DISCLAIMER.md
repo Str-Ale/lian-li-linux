@@ -21,7 +21,7 @@ You are solely responsible for your hardware, its cooling and your use of this f
 - Monitor your temperatures. Do not rely on the [cooling fail-safe](README.md#cooling-safety) alone: it needs the daemon running and cannot correct a speed set too low.
 - Never control the device from L-Connect 3 (including in a VM) and this daemon at the same time.
 - Clear the screen's path before you calibrate or move it.
-- Recalibrate after using L-Connect 3, and after a move by hand, a blocked move or a remount.
+- Recalibrate after using L-Connect 3, and after a move by hand, a blocked move, a remount, or an AIO power loss or reset during a move.
 
 ## Third parties
 

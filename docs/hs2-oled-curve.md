@@ -188,11 +188,12 @@ The OLED Curve's screen tilts from 0 to 45° (270 motor steps, 6 per degree). It
 
 > **Warning:** The motors do not report their position. The daemon tracks only its own moves, and calculates every move from the position it stored.
 >
-> It cannot see the screen move any other way. Calibrate again after any of these:
+> It cannot see the screen move any other way, or a move fall short. Calibrate again after any of these:
 >
 > - L-Connect 3 moved the screen;
 > - the screen was moved by hand;
 > - a move was blocked, or a motor stalled;
+> - the AIO lost power or was reset while the screen was moving;
 > - the AIO was remounted.
 >
 > A move from a wrong position can drive the screen further than intended: into an end stop, the case, cables, the GPU or a side panel. Nothing detects collisions or stalls.
@@ -223,7 +224,8 @@ Calibrate again whenever `hs2-motor status` does not match the screen.
 - During the move, the position is unknown. `GetScreenPosition` reports `moving: true` and no position, and `hs2-motor status` prints "The screen is moving.".
 - The firmware never reports when a move ends, so the daemon estimates it: the steps divided by a rate, rounded up, plus 0.5 s. A full height move counts as 7.1 s and a full tilt as 1.5 s. Once every accepted command should have finished, the daemon stores the target position and `moving` turns false.
 - The rates are provisional: 270 steps/s for normal moves and 200 steps/s for calibration. They come from the height motor in the L-Connect capture. The tilt motor's speed has not been measured, and the calibration rate assumes that the 1800-step homing move ran its full length.
-- A move that does not complete leaves the position unknown, and moves are refused until you calibrate. This covers a command that failed or whose reply was lost, a suspend during the move, a daemon restart or crash, and a power cut. `hs2-motor status` then prints "Position unknown: run `hs2-motor calibrate` first.", and the error if the daemon kept running.
+- After any of these during a move, the position stays unknown and moves are refused until you calibrate: a command that failed or whose reply was lost, a suspend, a daemon restart or crash, or a power cut that stops the computer. `hs2-motor status` then prints "Position unknown: run `hs2-motor calibrate` first.", and the error if the daemon kept running.
+- The daemon cannot see a blocked or stalled motor. Once the AIO has accepted a move's last command, the daemon also cannot see the AIO lose power or reset before the move ends. In either case the daemon still stores the target, so calibrate again, as the warning above says.
 - A move to the position the screen is already at sends nothing.
 
 ### Commands
