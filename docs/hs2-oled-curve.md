@@ -294,20 +294,20 @@ In desktop mode the panel works as an extra monitor (see [Desktop display backen
 The fork keeps the transform from your monitor rule. This affects every Lian Li panel in Hyprland desktop mode, but was only tried on the OLED Curve. Hyprland's screencopy returns the already-rotated frame, so the fork rotates each captured frame back into the mode that lianli-session sets for the panel (1048x2288 on the OLED Curve) and remaps the damage rectangles.
 
 1. Find the panel's output name with `hyprctl monitors`. It is `LianLi-` followed by 24 hex digits.
-2. Add a monitor rule. This example is for `hyprland.conf`:
+2. Add a monitor rule. This example is for the OLED Curve, in `hyprland.conf`:
 
    ```ini
    monitor = LianLi-<24 hex digits>, 1048x2288@60, auto, 1, transform, 1
    ```
 
-   Copy the full output name and the mode from `hyprctl monitors`. lianli-session sets the panel's mode and scale 1 itself and checks that Hyprland accepted the mode, so keep the mode and scale as `hyprctl monitors` shows them; choose only the position and transform. Transform 1 or 3 gives a landscape desktop. Use whichever is the right way up for how the AIO is mounted.
+   Copy the full output name and the mode from `hyprctl monitors`. lianli-session sets the panel's mode and scale 1 itself and checks that Hyprland accepted the mode, so keep the mode and scale as `hyprctl monitors` shows them; choose only the position and transform. Transforms 1 and 3 swap the desktop's width and height relative to the mode: the OLED Curve's 1048x2288 mode gives a landscape desktop, and a landscape mode, such as 1920x480 on the Universal Screen 8.8", gives a portrait one. Use whichever is the right way up for how the panel is mounted.
 3. Restart the session helper. Do this after every transform change:
 
    ```bash
    systemctl --user restart lianli-session
    ```
 
-Transforms 0-3 are supported. lianli-session cannot undo a flipped transform (4-7), so it replaces it with normal: the panel shows the desktop unrotated, in its native portrait orientation. Each time the stream starts, the session log has one warning: "Desktop capture cannot undo transform N (...) on Hyprland output LianLi-...; streaming it unrotated". A rotation change that Hyprland reports while the panel streams stops the stream with "Owned output rotation changed during playback", or with "Flipped output transforms are not supported for desktop capture" if the new transform is flipped (4-7).
+Transforms 0-3 are supported. lianli-session cannot undo a flipped transform (4-7), so it replaces it with normal: the panel shows the desktop unrotated, as with transform 0 (portrait on the OLED Curve). Each time the stream starts, the session log has one warning: "Desktop capture cannot undo transform N (...) on Hyprland output LianLi-...; streaming it unrotated". A rotation change that Hyprland reports while the panel streams stops the stream with "Owned output rotation changed during playback", or with "Flipped output transforms are not supported for desktop capture" if the new transform is flipped (4-7).
 
 KDE Plasma (KWin) rotates the output itself and is not affected by this change. Set the rotation in KDE's display settings.
 
