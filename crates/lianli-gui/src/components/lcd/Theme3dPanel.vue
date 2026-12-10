@@ -16,7 +16,8 @@ const t = useTranslate();
 const config = useConfigStore();
 const store = useTheme3dStore();
 
-const summary = computed(() => store.themes.find((theme) => theme.theme_json === props.entry.path) ?? null);
+const selectedTheme = computed(() => props.entry.theme3d?.theme || null);
+const summary = computed(() => store.themes.find((theme) => theme.id === selectedTheme.value) ?? null);
 
 const sensorOptions = computed(() => [
   { label: t("lcd.theme3d.automatic"), value: "" },
@@ -24,15 +25,16 @@ const sensorOptions = computed(() => [
 ]);
 
 function selectTheme(theme: Theme3dSummary) {
-  props.entry.path = theme.theme_json;
+  props.entry.path = theme.video_mp4;
   props.entry.theme3d = {
+    theme: theme.id,
     slots: theme.slots.map(() => ({ metric: null, source: null, bar_max: null })),
   };
   config.markDirty();
 }
 
 function slotConfig(index: number): Theme3dSlotConfig {
-  const settings = (props.entry.theme3d ??= { slots: [] });
+  const settings = (props.entry.theme3d ??= { theme: "", slots: [] });
   while (settings.slots.length <= index) settings.slots.push({ metric: null, source: null, bar_max: null });
   return settings.slots[index];
 }
@@ -80,7 +82,10 @@ function onBarMax(index: number, value: number | null) {
 
 <template>
   <div class="theme3d-panel">
-    <Theme3dGrid :selected="entry.path" @select="selectTheme" />
+    <Theme3dGrid :selected="selectedTheme" @select="selectTheme" />
+    <n-alert v-if="selectedTheme && !summary && store.themes.length" type="warning">
+      {{ t("lcd.theme3d.missingTheme", { theme: selectedTheme }) }}
+    </n-alert>
     <div v-if="summary" class="slots">
       <div v-for="(_, index) in summary.slots" :key="index" class="slot">
         <h4 class="slot-title">{{ t("lcd.theme3d.slot", { n: index + 1 }) }}</h4>

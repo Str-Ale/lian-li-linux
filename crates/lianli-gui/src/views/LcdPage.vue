@@ -7,6 +7,7 @@ import { useDevicesStore } from "@/stores/devices";
 import { useLcdScreensStore } from "@/stores/lcdScreens";
 import { useDeviceNamesStore } from "@/stores/deviceNames";
 import { lcdEntryKey, orderedLcdIndices, resolveLcdDevice } from "@/utils/lcdSelection";
+import { isTheme3d } from "@/utils/theme3dEntry";
 import { useTranslate, type MessageKey } from "@/i18n";
 import LcdConfigCard from "@/components/lcd/LcdConfigCard.vue";
 import EmptyState from "@/components/common/EmptyState.vue";
@@ -54,7 +55,7 @@ const MEDIA_META: Record<MediaType, { label: MessageKey; icon: typeof Image }> =
 };
 
 function mediaMeta(entry: LcdConfig) {
-  const meta = MEDIA_META[entry.type];
+  const meta = MEDIA_META[isTheme3d(entry) ? "theme3d" : entry.type];
   return meta ? { label: t(meta.label), icon: meta.icon } : { label: entry.type, icon: Image };
 }
 
@@ -124,6 +125,7 @@ const addOptions = computed(() => {
 });
 
 function summary(entry: LcdConfig): string {
+  if (isTheme3d(entry)) return entry.theme3d.theme || t("lcd.page.noTheme3d");
   switch (entry.type) {
     case "sensor":
       return entry.sensor ? `${entry.sensor.label} ${entry.sensor.unit}`.trim() : "";

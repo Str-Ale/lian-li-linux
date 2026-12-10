@@ -344,6 +344,7 @@ export interface Theme3dSlotConfig {
 }
 
 export interface Theme3dSettings {
+  theme: string;
   slots: Theme3dSlotConfig[];
 }
 
