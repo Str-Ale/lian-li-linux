@@ -1,5 +1,5 @@
 use crate::command_error::CommandError;
-use gio::glib::ToVariant;
+use gio::glib::prelude::ToVariant;
 use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::{MenuItem, StandardItem};
 use serde::Deserialize;

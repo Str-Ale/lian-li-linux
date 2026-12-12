@@ -1,4 +1,5 @@
-use gio::glib::{ToVariant, Variant, VariantTy};
+use gio::glib::prelude::ToVariant;
+use gio::glib::{Variant, VariantTy};
 use gio::prelude::{FileExt, FileMonitorExt};
 use gio::DBusConnection;
 use serde::Serialize;
@@ -152,16 +153,15 @@ pub fn watch(app: AppHandle) {
             return;
         }
     };
-    // The shared session bus outlives this handle, so the subscription lasts for the process.
-    bus.signal_subscribe(
+    let subscription = bus.subscribe_to_signal(
         Some(PORTAL_NAME),
         Some(SETTINGS_INTERFACE),
         Some("SettingChanged"),
         Some(PORTAL_PATH),
         Some(APPEARANCE_NAMESPACE),
         gio::DBusSignalFlags::NONE,
-        move |_, _, _, _, _, params| {
-            let Some(change) = change_from(params) else {
+        move |signal| {
+            let Some(change) = change_from(signal.parameters) else {
                 return;
             };
             if let Err(error) = app.emit(CHANGED_EVENT, change) {
@@ -169,6 +169,8 @@ pub fn watch(app: AppHandle) {
             }
         },
     );
+    // Dropping the subscription unsubscribes, and changes must arrive for the whole process.
+    std::mem::forget(subscription);
 }
 
 fn read_setting(bus: &DBusConnection, key: &str) -> Option<Variant> {

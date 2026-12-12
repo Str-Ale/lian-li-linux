@@ -3,7 +3,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::command_error::CommandError;
-use gio::glib::{ToVariant, Variant, VariantDict, VariantTy};
+use gio::glib::prelude::ToVariant;
+use gio::glib::{Variant, VariantDict, VariantTy};
 use lianli_control::services::host_spawn_bridge;
 use lianli_shared::installation::InstallationContext;
 use lianli_shared::ui_message::UiMessage;
