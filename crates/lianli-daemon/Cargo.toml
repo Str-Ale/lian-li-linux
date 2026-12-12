@@ -25,7 +25,6 @@ sha2 = { workspace = true }
 anyhow = { workspace = true }
 parking_lot = { workspace = true }
 rusb = { workspace = true }
-notify = { workspace = true }
 image = { workspace = true }
 turbojpeg = { workspace = true }
 signal-hook = { workspace = true }

@@ -46,9 +46,6 @@ tempfile = "3.10"
 imageproc = "0.26"
 fast_image_resize = { version = "6", features = ["image"] }
 
-# Config
-notify = { version = "8.0", default-features = false, features = ["macos_kqueue"] }
-
 # CLI
 clap = { version = "4.5", features = ["derive"] }
 
