@@ -21,6 +21,7 @@ Upstream already supports this AIO's LCD, RGB and pump. Everything outside these
 | Feature | What it does | Hardware check | Provisional |
 |---|---|---|---|
 | 3D themes | Imports L-Connect 3D themes and plays them with live sensor values | Earlier build, one unit: 3D9tech showing CPU load looked correct | Number formatting, choice of 3- or 4-digit sprites, 4-digit spacing, HideShowFrames (`0x68`) layout |
+| Counterflow theme | An original 3D theme, offered as a download | Earlier build, one unit: played for hours with live CPU temperature and load. Not yet run with this fork's daemon | Number formatting, choice of 3- or 4-digit sprites, 4-digit spacing |
 | 3D video background | Uses a theme's video as a template background | Not confirmed | - |
 | Screen motors | Calibration and absolute tilt and height through `hs2-motor` or IPC; relative moves in `hs2-motor` | Earlier build, one unit: the motors moved as expected after calibration. The travel time estimates are not confirmed | Travel rates, especially for tilt |
 | Hyprland rotation | Keeps the monitor rule's transform (0-3) in desktop mode, on every Lian Li panel, and streams flipped transforms (4-7) unrotated | Earlier build, one OLED Curve on Hyprland 0.57: transforms 1 and 3 worked. 180° turns, other panels, Hyprland before 0.57 and the flipped fallback are not confirmed | - |
@@ -66,7 +67,49 @@ Both scripts run with `/usr/bin/python3`. `hs2-motor` needs no extra modules. `h
 
 L-Connect 3 offers "3D themes" for the OLED Curve: H.264 videos with sprites that show live sensor values. The daemon loops the unmodified video on the panel. About once a second it pushes a transparent overlay with the current values, as L-Connect does.
 
-The fork ships none of Lian Li's videos, sprites or templates. You import them from your own L-Connect 3 installation.
+The fork ships none of Lian Li's videos, sprites or templates. You import them from your own L-Connect 3 installation. The one theme the fork offers itself is [Counterflow](#counterflow), its own design.
+
+### Counterflow
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Str-Ale/lian-li-linux/main/docs/screenshots/counterflow.jpg">
+  <img src="screenshots/counterflow.webp" width="640" alt="Counterflow with simulated CPU temperature and CPU load readings: a gyroid lattice cube with amber and cyan coolant">
+</picture>
+
+Counterflow is an original 3D theme made for this fork, so it needs no L-Connect 3 files; like the imported themes, it needs this fork's daemon and GUI (see [Installing the fork](#installing-the-fork)), not the upstream packages. A cube of gyroid lattice stands on one corner and turns slowly in the black. Amber (hot) and cyan (cold) coolant flows through its two interlaced channel networks in opposite directions, like a counterflow heat exchanger. The 24 s loop has no seam. The left value shows CPU temperature and the right one CPU load; either can show another metric, as [Choose a theme](#choose-a-theme) describes.
+
+It is a download on the fork's [releases page](https://github.com/Str-Ale/lian-li-linux/releases/tag/counterflow-1): `counterflow-1.tar.gz`, about 30 MB, holds the theme folder with both videos. These commands download it into the current folder, check it and install it for the user service. Each step runs only if the one before it worked:
+
+```bash
+curl -fLO https://github.com/Str-Ale/lian-li-linux/releases/download/counterflow-1/counterflow-1.tar.gz &&
+  echo "9ecf210316f549c1a18e486e96b12a0357089cf1da3305e7373f358cf52ce1c2  counterflow-1.tar.gz" | sha256sum -c &&
+  mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/lianli/3d-themes" &&
+  tar -xzf counterflow-1.tar.gz -C "${XDG_CONFIG_HOME:-$HOME/.config}/lianli/3d-themes"
+```
+
+For the system service, which reads `/var/lib/lianli/3d-themes`, run these instead. `stat` prints the owner of `/var/lib/lianli`, normally `lianli`. If that folder does not exist, which means the system service was never set up, `stat` says so and nothing runs with `sudo`. The commands give the library to the `lianli` account, as [With the system service](#with-the-system-service) does:
+
+```bash
+curl -fLO https://github.com/Str-Ale/lian-li-linux/releases/download/counterflow-1/counterflow-1.tar.gz &&
+  echo "9ecf210316f549c1a18e486e96b12a0357089cf1da3305e7373f358cf52ce1c2  counterflow-1.tar.gz" | sha256sum -c &&
+  stat -c %U /var/lib/lianli &&
+  sudo mkdir -p /var/lib/lianli/3d-themes &&
+  sudo tar -xzf counterflow-1.tar.gz -C /var/lib/lianli/3d-themes &&
+  sudo chown -R lianli:lianli /var/lib/lianli/3d-themes
+```
+
+These commands were checked on one machine. As with imported themes, the system service itself has not played the theme.
+
+Then pick **Counterflow** as [Choose a theme](#choose-a-theme) describes, after **Refresh** if the grid is already open. Like every 3D theme, it needs **Use H.264** turned on for the screen on the **Devices** page. You can delete `counterflow-1.tar.gz` afterwards.
+
+To update it to a later release, first delete the old folder, or move it out of `3d-themes`, so that nothing of the old release stays behind: `rm -r "${XDG_CONFIG_HOME:-$HOME/.config}/lianli/3d-themes/counterflow"`, or `sudo rm -r /var/lib/lianli/3d-themes/counterflow` for the system service. Then install the new release as above. If Counterflow is on the screen, restart the daemon afterwards (`systemctl --user restart lianli-daemon`, or `sudo systemctl restart lianli-daemon-system`): until then it keeps playing the release it loaded.
+
+If Counterflow does not show up after **Refresh**, the daemon reads another folder: it lists themes only from the `3d-themes` folder next to its `config.json`, which is not the one the commands used when, for example, `XDG_CONFIG_HOME` is set only in your shell, or when you used the commands for one service while the other one is running. **Settings** shows that file as **Configuration file** under **Daemon Status**. The LCD card also names the folder when it finds no theme there, and **Installation Health** names it when it says that `counterflow` is not in the theme library. Extract the archive into that folder, creating it first if needed, or use the system-service commands above for `/var/lib/lianli/3d-themes`. Ignore the `hs2-3d-import` command they suggest: the importer reads only L-Connect files.
+
+- The image above shows the theme's own video with simulated readings, not a capture from the panel.
+- The video is full range: its black is Y=0, the lowest level. On the tested unit, in a dark room, that black looked as dark as the case around the panel, while limited-range black (Y=16), which L-Connect's own themes use, showed as a faint grey.
+- It played for hours on one unit with an earlier build of the 3D theme support, with live values and no stream errors once the daemon had loaded it. When its files were replaced while it played, the LCD restarted several times ("LCD buffer did not drain") until the daemon loaded it again. It has not run with this fork's daemon. Without the hardware, the fork's own theme code was checked to load it and to draw the same overlays as the build that played it.
+- It was made by Claude, an AI model by Anthropic, for this fork: the video, the sprites and the preview, and the unpublished program that rendered the video. `CREDITS.md` in the theme folder gives the license (MIT) and the font credit.
 
 ### Import the themes
 

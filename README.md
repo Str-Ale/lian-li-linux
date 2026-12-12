@@ -19,6 +19,11 @@
 > packages listed further down install upstream, not this fork. Report problems with these
 > features in [this fork's issues](https://github.com/Str-Ale/lian-li-linux/issues), not upstream.
 
+<p align="center">
+  <a href="docs/hs2-oled-curve.md#counterflow"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Str-Ale/lian-li-linux/main/docs/screenshots/counterflow.jpg"><img src="docs/screenshots/counterflow.webp" width="640" alt="Counterflow with simulated readings: a gyroid lattice cube with amber and cyan coolant, between CPU temperature and CPU load readouts"></picture></a><br>
+  <em>Counterflow, this fork's own 3D theme for the OLED Curve, shown with simulated readings. <a href="docs/hs2-oled-curve.md#counterflow">Download and install it</a>.</em>
+</p>
+
 <table>
   <tr>
     <td><img src="docs/screenshots/devices.png" alt="Devices page with connected hardware, temperatures and device cards"></td>
@@ -284,7 +289,9 @@ others rely on community testing, so bug reports are welcome.
 
 This fork's HydroShift II OLED Curve features were written and reviewed by an AI coding
 agent; the fork's owner tested an earlier build on one unit, and the fixes since then
-have not run on hardware.
+have not run on hardware. Counterflow, the fork's own 3D theme, was made by Claude, an
+AI model by Anthropic: its video, sprites and preview, and the unpublished program that
+rendered the video.
 
 ## License
 
