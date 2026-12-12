@@ -374,6 +374,9 @@ function numCommit(key: string, v: number | null): number {
   const n = v ?? 0;
   return isPctKey(key) ? n / 100 : n;
 }
+function listItems(key: string): (SensorRange | GradientStop)[] {
+  return (current.value.kind as any)[key];
+}
 function listItemColor(item: SensorRange | GradientStop): RGBA {
   const c = (item as any).color as RGB;
   return [c[0], c[1], c[2], (item as any).alpha ?? 255];
@@ -481,7 +484,7 @@ async function browsePath(key: string) {
             </n-button>
           </div>
           <div
-            v-for="(item, i) in (current.kind as any)[key]"
+            v-for="(item, i) in listItems(key)"
             :key="i"
             class="list-row"
           >
