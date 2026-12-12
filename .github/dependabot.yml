@@ -1,0 +1,55 @@
+# Version updates wait out a cooldown so a compromised release is likely pulled before it
+# is proposed; a Cargo.lock update can still take a newer compatible release. They skip
+# major versions (for Cargo, 0.x minor bumps too), which are left to upstream. Security
+# updates still cross major versions and skip the cooldown and the schedule. Workflows,
+# submodules, the Rust toolchain and the Nix flake follow upstream: no version updates.
+version: 2
+updates:
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    versioning-strategy: "increase-if-necessary"
+    commit-message:
+      prefix: "build"
+      include: "scope"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+    groups:
+      # Tauri's crates and its npm packages release in step: merge both Tauri pull
+      # requests together.
+      tauri-crates:
+        patterns: ["tauri", "tauri-*"]
+      cargo-minor-patch:
+        applies-to: "version-updates"
+        patterns: ["*"]
+        # These reach USB, HID and the LCD stream, so each comes alone and can be checked
+        # on hardware first.
+        exclude-patterns: ["hidapi", "rusb", "ffmpeg-next", "turbojpeg"]
+        update-types: ["minor", "patch"]
+
+  - package-ecosystem: "npm"
+    directory: "/crates/lianli-gui"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    versioning-strategy: "increase-if-necessary"
+    commit-message:
+      prefix: "build"
+      include: "scope"
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
+      # Upstream pins naive-ui on purpose; security updates still reach it.
+      - dependency-name: "naive-ui"
+    groups:
+      tauri-npm:
+        patterns: ["@tauri-apps/*"]
+      npm-minor-patch:
+        applies-to: "version-updates"
+        patterns: ["*"]
+        update-types: ["minor", "patch"]
