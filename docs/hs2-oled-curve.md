@@ -72,6 +72,8 @@ L-Connect 3 offers "3D themes" for the OLED Curve: H.264 videos with sprites tha
 
 The [gallery](https://lianlinux.ezpztool.ch/) offers five original themes. [Scarlet Oath](#scarlet-oath) and [Sundiver](#sundiver) each include a Cinema edition. [Counterflow](#counterflow) has its own download. All five work independently of L-Connect 3 files. The fork ships none of Lian Li's videos, sprites or templates. You can [import those separately](#import-the-themes) from your own installation.
 
+The [Scarlet Oath and Sundiver media terms](https://github.com/Str-Ale/lian-li-linux/blob/main/MEDIA-TERMS.md) allow personal use, local changes and noncommercial videos of your setup. Get permission before redistributing the media or using it commercially. The software, installers, editable lighting tracks and Counterflow remain MIT-licensed.
+
 ### Scarlet Oath
 
 A paper crane lights up a rainy city. This 2D animation uses the fork's **3D theme** playback mode. The 50-second loop runs at 25 fps. Scarlet Oath displays two live gauges with a choice of 19 metrics. Scarlet Oath Cinema leaves the whole picture clear. The panel plays silently. The film contains lightning flashes.

@@ -4,7 +4,7 @@ This fork of [Lian Li Linux](https://github.com/sgtaziz/lian-li-linux) adds expe
 
 ## No warranty or liability
 
-This fork is provided **"as is", without warranty of any kind**. The MIT [LICENSE](LICENSE) says the same. The fork's own changes are provided under the same MIT license as upstream. Compatibility with any product, firmware revision or Linux distribution is not guaranteed.
+This fork is provided **"as is", without warranty of any kind**. The fork's software uses the same [MIT license](LICENSE) as upstream. Compatibility with any product, firmware revision or Linux distribution is not guaranteed.
 
 As far as the law allows, no upstream or fork author or contributor is liable for any damage or loss connected with this fork or its use. This includes hardware damage or wear, data loss, downtime, fire or property damage, and third-party claims.
 
@@ -27,7 +27,7 @@ You are solely responsible for your hardware, its cooling and your use of this f
 
 L-Connect 3's 3D theme videos, sprites and templates belong to Lian Li or its licensors. This fork neither distributes nor licenses them. You import them from your own L-Connect 3 installation and must have the right to use them.
 
-Sundiver, Sundiver Cinema and Counterflow were made for this fork. Their downloads contain no Lian Li media. Counterflow's `CREDITS.md` explains its MIT license and font credit.
+Scarlet Oath, Sundiver and Counterflow were made for this fork. Their downloads contain no Lian Li media. [Separate media terms](MEDIA-TERMS.md) cover the films, artwork, previews and music for Scarlet Oath and Sundiver, including both Cinema editions. Counterflow's `CREDITS.md` explains its MIT license and font credit.
 
 Lian Li, L-Connect and HydroShift are trademarks of their owners. This fork is not affiliated with, sponsored or endorsed by Lian Li or the upstream maintainer, sgtaziz.
 

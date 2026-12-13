@@ -28,7 +28,8 @@
 <p align="center">
   <strong><a href="https://github.com/Str-Ale/lian-li-linux/releases/tag/scarlet-oath-1">Get Scarlet Oath and RGB tracks</a></strong> ·
   <a href="https://lianlinux.ezpztool.ch/#lighting">Watch RGB simulations</a> ·
-  <a href="docs/hs2-oled-curve.md#3d-themes">Install themes</a>
+  <a href="docs/hs2-oled-curve.md#3d-themes">Install themes</a> ·
+  <a href="MEDIA-TERMS.md">Media terms</a>
 </p>
 
 In [Scarlet Oath](docs/hs2-oled-curve.md#scarlet-oath), a paper crane takes flight and the city turns red.
@@ -311,7 +312,11 @@ OpenAI Codex on the Sundiver themes, their original score and the theme gallery.
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+The software, installers, editable lighting tracks and Counterflow use the [MIT license](LICENSE).
+
+Scarlet Oath and Sundiver films, artwork, previews and music have [separate media terms](MEDIA-TERMS.md).
+Personal use, local tweaks and noncommercial videos of your setup are welcome.
+Get permission before redistributing the media or using it commercially.
 
 This project is not affiliated with Lian Li Industrial Co., Ltd.
 Protocol information was obtained through reverse engineering for interoperability purposes.
