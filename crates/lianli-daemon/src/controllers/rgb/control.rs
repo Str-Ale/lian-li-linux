@@ -351,6 +351,17 @@ impl RgbController {
                 device.supports_mb_rgb_sync(),
                 "Device {id} does not support MB RGB sync"
             );
+            if enabled {
+                if let Some((base, _)) = id.rsplit_once(":group") {
+                    for other in self
+                        .wired
+                        .keys()
+                        .filter(|key| key.rsplit_once(":group").is_some_and(|(b, _)| b == base))
+                    {
+                        self.wired_renderer.remove(other);
+                    }
+                }
+            }
             self.wired_renderer.remove(id);
             device.set_mb_rgb_sync(enabled)?;
         } else if let (Some(wireless), Some(device)) = (&self.wireless, self.wireless_state.get(id))

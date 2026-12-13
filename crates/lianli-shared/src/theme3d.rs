@@ -51,6 +51,30 @@ pub struct Theme3dSettings {
     pub theme: String,
     #[serde(default)]
     pub slots: Vec<Theme3dSlotConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lighting: Vec<LightingTarget>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LightingPosition {
+    #[default]
+    Across,
+    Reverse,
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LightingTarget {
+    pub device_id: String,
+    pub brightness: u8,
+    #[serde(default)]
+    pub position: LightingPosition,
+    #[serde(default)]
+    pub delay_ms: i16,
+    #[serde(default)]
+    pub rotation: u8,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -74,6 +98,8 @@ pub enum Theme3dUnit {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Theme3dSummary {
+    #[serde(default)]
+    pub has_lighting: bool,
     pub theme_json: PathBuf,
     pub id: String,
     pub name: String,
@@ -319,8 +345,7 @@ pub(crate) fn migrate_legacy_entry(lcd: &mut LcdConfig) {
     };
     lcd.media_type = MediaType::Video;
     lcd.path = lcd.path.take().map(|path| path.with_file_name(video));
-    let slots = lcd.theme3d.take().map(|old| old.slots).unwrap_or_default();
-    lcd.theme3d = Some(Theme3dSettings { theme, slots });
+    lcd.theme3d.get_or_insert_with(Default::default).theme = theme;
 }
 
 /// Loading a config migrates its entries. Entries from elsewhere, such as an
@@ -495,6 +520,7 @@ mod tests {
         let settings = |theme: &str| Theme3dSettings {
             theme: theme.into(),
             slots: Vec::new(),
+            lighting: Vec::new(),
         };
         let copied_video = elsewhere.path().join("3D9tech/video.mp4");
         let resolve = |theme: &str, video: Option<&Path>| {
@@ -535,6 +561,7 @@ mod tests {
         let settings = Theme3dSettings {
             theme: "3D1Wave".into(),
             slots: Vec::new(),
+            lighting: Vec::new(),
         };
         for (library, dest) in [
             ("/var/lib/lianli/3d-themes", "/var/lib/lianli/3d-themes"),

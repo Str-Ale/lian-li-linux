@@ -1878,6 +1878,7 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
         self.reinit_and_flush_unsafe(false)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn stream_h264(
         &mut self,
         path: &std::path::Path,
@@ -1886,6 +1887,7 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
         fps: f32,
         play_count: u8,
         play_tick: u32,
+        progress: &mut dyn FnMut(super::H264FileEvent),
     ) -> Result<()> {
         let mut file = std::fs::File::open(path).context("opening h264 file")?;
         let mut file_buf = vec![0u8; validate_h264_chunk_size(self.transport.h264_chunk_size())?];
@@ -1905,6 +1907,7 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
             &mut next_deadline,
             play_count,
             play_tick,
+            progress,
         );
         // A finite upload can finish before the panel presents its buffered frames.
         let ended = self.stream_end(
@@ -1928,18 +1931,28 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
         next_deadline: &mut Instant,
         play_count: u8,
         play_tick: u32,
+        progress: &mut dyn FnMut(super::H264FileEvent),
     ) -> Result<()> {
+        use super::H264FileEvent;
         use std::io::Seek;
         let length = file.metadata()?.len();
+        let mut event = H264FileEvent::Start;
         while !stop.load(Ordering::Relaxed) && !lianli_transport::usb::shutting_down() {
-            let Some((n, is_last)) = read_stream_chunk(file, file_buf, looping, length)? else {
+            let Some((n, is_last, wrapped)) = read_stream_chunk(file, file_buf, looping, length)?
+            else {
                 break;
             };
             if stop.load(Ordering::Relaxed) {
                 break;
             }
             self.send_h264_chunk(&file_buf[..n], is_last, play_count, play_tick, stop)?;
+            if !stop.load(Ordering::Acquire) {
+                progress(if wrapped { H264FileEvent::Loop } else { event });
+            }
+            event = H264FileEvent::Chunk;
             if self.hold_for_unsafe_pending()? {
+                progress(H264FileEvent::Hold);
+                event = H264FileEvent::Start;
                 // Play was stopped and the panel reinitialised; restart the
                 // clip from its first keyframe rather than resuming mid-GOP.
                 file.seek(std::io::SeekFrom::Start(0))?;
@@ -2093,9 +2106,10 @@ fn read_stream_chunk(
     buffer: &mut [u8],
     looping: bool,
     length: u64,
-) -> Result<Option<(usize, bool)>> {
+) -> Result<Option<(usize, bool, bool)>> {
     let mut count = reader.read(buffer).context("reading H.264 chunk")?;
-    if count == 0 {
+    let wrapped = count == 0;
+    if wrapped {
         if !looping {
             return Ok(None);
         }
@@ -2104,7 +2118,7 @@ fn read_stream_chunk(
         anyhow::ensure!(count > 0, "cannot loop an empty H.264 stream");
     }
     let last = !looping && reader.stream_position()? >= length;
-    Ok(Some((count, last)))
+    Ok(Some((count, last, wrapped)))
 }
 
 fn transparent_png(width: u32, height: u32) -> Result<Vec<u8>> {
@@ -2322,17 +2336,17 @@ mod file_stream_tests {
         let mut buffer = [0; 2];
         assert_eq!(
             read_stream_chunk(&mut source, &mut buffer, true, 3).unwrap(),
-            Some((2, false))
+            Some((2, false, false))
         );
         assert_eq!(buffer, [1, 2]);
         assert_eq!(
             read_stream_chunk(&mut source, &mut buffer, true, 3).unwrap(),
-            Some((1, false))
+            Some((1, false, false))
         );
         assert_eq!(buffer[0], 3);
         assert_eq!(
             read_stream_chunk(&mut source, &mut buffer, true, 3).unwrap(),
-            Some((2, false))
+            Some((2, false, true))
         );
         assert_eq!(buffer, [1, 2]);
     }
@@ -2343,11 +2357,11 @@ mod file_stream_tests {
         let mut buffer = [0; 2];
         assert_eq!(
             read_stream_chunk(&mut source, &mut buffer, false, 3).unwrap(),
-            Some((2, false))
+            Some((2, false, false))
         );
         assert_eq!(
             read_stream_chunk(&mut source, &mut buffer, false, 3).unwrap(),
-            Some((1, true))
+            Some((1, true, false))
         );
         assert_eq!(
             read_stream_chunk(&mut source, &mut buffer, false, 3).unwrap(),

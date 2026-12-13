@@ -346,6 +346,15 @@ export interface Theme3dSlotConfig {
 export interface Theme3dSettings {
   theme: string;
   slots: Theme3dSlotConfig[];
+  lighting?: LightingTarget[];
+}
+
+export interface LightingTarget {
+  device_id: string;
+  brightness: number;
+  position: "across" | "reverse" | "left" | "right";
+  rotation: number;
+  delay_ms: number;
 }
 
 export interface Theme3dSlotSummary {
@@ -354,6 +363,7 @@ export interface Theme3dSlotSummary {
 }
 
 export interface Theme3dSummary {
+  has_lighting?: boolean;
   theme_json: string;
   id: string;
   name: string;
@@ -518,6 +528,7 @@ export interface RgbEffectParameters {
 }
 
 export interface RgbDeviceCapabilities {
+  theme_lighting?: "ring" | "strip" | "fan_scenes";
   fan_led_count_control?: { zone: number; min: number; max: number; default: number } | null;
   deferred_reason?: string;
   deferred_reason_ui?: UiMessage;

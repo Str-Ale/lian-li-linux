@@ -136,10 +136,18 @@ impl WinUsbLcd for Slv3WinUsbLcd {
         looping: bool,
         stop: &AtomicBool,
         fps: f32,
+        progress: &mut dyn FnMut(super::H264FileEvent),
     ) -> Result<()> {
         self.prepare_stream(fps)?;
-        self.core
-            .stream_h264(path, looping, stop, fps, self.core.screen().play_count, 0)
+        self.core.stream_h264(
+            path,
+            looping,
+            stop,
+            fps,
+            self.core.screen().play_count,
+            0,
+            progress,
+        )
     }
     fn stream_h264_reader(
         &mut self,

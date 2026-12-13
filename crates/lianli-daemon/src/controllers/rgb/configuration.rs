@@ -194,6 +194,9 @@ impl RgbController {
                     );
                 } else if let Some(effects) = self.configured_group_effects(device, presets)? {
                     self.set_mb_rgb_sync(&device.device_id, false)?;
+                    // The base commit overwrites any live scene. Cancel its writer and
+                    // forget that scene so it is sampled again after configuration.
+                    self.wired_renderer.remove(&device.device_id);
                     self.wired[&device.device_id].set_group_effects(&effects)?;
                 } else {
                     for zone in &device.zones {
@@ -215,6 +218,29 @@ impl RgbController {
                 );
             }
         }
+        let sync_ids = self.sync_ids(config);
+        let targets = config
+            .devices
+            .iter()
+            .filter_map(|saved| {
+                let id = &saved.device_id;
+                if !self.configured.contains_key(id)
+                    || self.sync_active.contains(id)
+                    || self.mb_sync_state.get(id) == Some(&true)
+                    || saved.mb_rgb_sync
+                    || saved.port_merge.as_ref().is_some_and(|merge| merge.enabled)
+                    || sync_ids.contains(id)
+                    || (saved.active_preset.is_none()
+                        && saved.zones.is_empty()
+                        && saved.regions.as_ref().is_none_or(Vec::is_empty))
+                {
+                    return None;
+                }
+                let device = self.wired.get(id)?;
+                Some((id.clone(), device.clone()))
+            })
+            .collect();
+        self.wired_renderer.configure_lighting(targets);
     }
 
     pub fn saved_group_effects(&self, id: &str) -> anyhow::Result<Vec<RgbEffect>> {
@@ -537,7 +563,32 @@ mod tests {
             vec![RgbMode::Static]
         }
         fn zone_info(&self) -> Vec<RgbZoneInfo> {
-            vec![]
+            vec![RgbZoneInfo {
+                name: "Fan".into(),
+                name_ui: None,
+                led_count: 20,
+            }]
+        }
+        fn supports_theme_scenes(&self) -> bool {
+            true
+        }
+        fn set_theme_scene(
+            &self,
+            colors: Option<&[[u8; 3]]>,
+            cancel: &std::sync::atomic::AtomicBool,
+        ) -> anyhow::Result<()> {
+            if !cancel.load(Ordering::Acquire) {
+                self.0.send(
+                    colors
+                        .iter()
+                        .map(|c| RgbEffect {
+                            colors: c.to_vec(),
+                            ..Default::default()
+                        })
+                        .collect(),
+                )?;
+            }
+            Ok(())
         }
         fn set_zone_effect(&self, _: u8, _: &RgbEffect) -> anyhow::Result<()> {
             anyhow::bail!("independent fan effects are unsupported")
@@ -565,12 +616,88 @@ mod tests {
             self.0.send(effects.to_vec())?;
             Ok(())
         }
+        fn set_all_effects(&self, effect: &RgbEffect) -> anyhow::Result<()> {
+            self.set_group_effects(std::slice::from_ref(effect))
+        }
         fn supports_mb_rgb_sync(&self) -> bool {
             true
         }
         fn set_mb_rgb_sync(&self, _: bool) -> anyhow::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn native_scene_changes_yield_to_openrgb_thermal_and_motherboard_ownership() {
+        use lianli_devices::winusb::lcd::H264FileEvent::*;
+        use lianli_media::theme_lighting::ThemeLighting;
+        let (tx, rx) = mpsc::channel();
+        let id = "hub:group0";
+        let mut controller = RgbController::new(
+            HashMap::from([(
+                id.to_owned(),
+                Arc::new(GroupDevice(tx)) as Arc<dyn RgbDevice>,
+            )]),
+            None,
+        );
+        let mut saved = saved_device(id);
+        let normal = RgbEffect {
+            colors: vec![[10, 20, 30]],
+            ..Default::default()
+        };
+        saved.regions = Some(vec![lianli_shared::rgb::RgbRegionConfig {
+            effect: normal.clone(),
+            flip: false,
+        }]);
+        let mut cfg = RgbAppConfig {
+            devices: vec![saved],
+            ..Default::default()
+        };
+        controller.apply_config(&cfg, &[]);
+        let receive = || rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(receive(), std::slice::from_ref(&normal));
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("lighting.json"),
+            r#"{"version":1,"fps":25,"frames":100,
+            "cues":[{"frame":0,"left":[28,0,0],"right":[28,0,0],"scene":[[9,8,7],[9,8,7]]}]}"#,
+        )
+        .unwrap();
+        let targets =
+            serde_json::from_str::<Vec<_>>(r#"[{"device_id":"hub:group0","brightness":100}]"#)
+                .unwrap();
+        let track = Arc::new(ThemeLighting::load(dir.path(), 25., &targets).unwrap());
+        let job = controller.theme_output().follow(0, track, Arc::default());
+        job.progress(Start);
+        assert_eq!(receive()[0].colors, [[9, 8, 7]]);
+        assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+        job.progress(Hold);
+        assert!(receive().is_empty());
+        job.progress(Start);
+        assert_eq!(receive()[0].colors, [[9, 8, 7]]);
+        controller.set_openrgb_active(true);
+        job.progress(Hold);
+        job.progress(Start);
+        assert!(rx.recv_timeout(Duration::from_millis(120)).is_err());
+        controller.set_openrgb_active(false);
+        assert_eq!(receive(), std::slice::from_ref(&normal));
+        assert_eq!(receive()[0].colors, [[9, 8, 7]]);
+        *controller.thermal_override.lock() = Some([255, 0, 0]);
+        assert!(controller.check_thermal_override());
+        assert_eq!(receive()[0].colors, [[255, 0, 0]]);
+        assert!(rx.recv_timeout(Duration::from_millis(140)).is_err());
+        *controller.thermal_override.lock() = None;
+        assert!(!controller.check_thermal_override());
+        assert_eq!(receive(), [normal]);
+        assert_eq!(receive()[0].colors, [[9, 8, 7]]);
+        cfg.devices[0].regions.as_mut().unwrap()[0].effect.colors = vec![[11, 12, 13]];
+        controller.apply_config(&cfg, &[]);
+        assert_eq!(receive()[0].colors, [[11, 12, 13]]);
+        assert_eq!(receive()[0].colors, [[9, 8, 7]]);
+        cfg.devices[0].mb_rgb_sync = true;
+        controller.apply_config(&cfg, &[]);
+        drop(job);
+        assert!(rx.recv_timeout(Duration::from_millis(120)).is_err());
     }
 
     #[test]

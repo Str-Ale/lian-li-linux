@@ -32,6 +32,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use tracing::{debug, warn};
 use upload::{Command, UploadWorker};
+pub(crate) use wired::lighting::ThemeOutput;
 use wired::WiredRenderer;
 
 struct WirelessDevice {
@@ -70,6 +71,10 @@ pub struct RgbController {
 }
 
 impl RgbController {
+    pub(crate) fn theme_output(&self) -> ThemeOutput {
+        self.wired_renderer.theme_output()
+    }
+
     pub fn new(
         wired: HashMap<String, Arc<dyn RgbDevice>>,
         wireless: Option<Arc<WirelessController>>,

@@ -121,10 +121,11 @@ impl FrameSource for Theme3dSource {
             .ok_or_else(|| anyhow::anyhow!("LCD transport unavailable"))?;
         self.transport = Some(Arc::clone(&transport));
         transport.set_hide_frames(hide_frames_params(self.asset.hide_ranges()));
-        sender.stream_h264(
+        sender.stream_theme(
             self.asset.video_path().to_path_buf(),
             true,
             self.asset.fps(),
+            self.asset.lighting.clone(),
         )?;
         self.started = true;
         if !self.asset.has_overlay() {

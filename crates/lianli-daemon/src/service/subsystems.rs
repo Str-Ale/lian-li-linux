@@ -13,7 +13,7 @@ use std::thread::JoinHandle;
 
 use parking_lot::Mutex;
 
-use crate::controllers::rgb::{DirectColorBuffer, RgbController};
+use crate::controllers::rgb::{DirectColorBuffer, RgbController, ThemeOutput};
 use crate::ipc::DaemonState;
 use crate::openrgb_server;
 use lianli_devices::registry::SharedHid;
@@ -97,6 +97,7 @@ pub struct Controllers {
     pub fan: Option<FanController>,
     pub aio: Option<AioController>,
     pub rgb: Option<Arc<Mutex<RgbController>>>,
+    pub theme_output: ThemeOutput,
     pub thermal_alert: Option<crate::thermal_alert::ThermalAlertMonitor>,
     pub direct_color_buffer: Arc<Mutex<DirectColorBuffer>>,
     pub direct_color_writer: Option<JoinHandle<()>>,
@@ -108,6 +109,7 @@ impl Controllers {
             fan: None,
             aio: None,
             rgb: None,
+            theme_output: ThemeOutput::default(),
             thermal_alert: None,
             direct_color_buffer: Arc::new(Mutex::new(DirectColorBuffer::new())),
             direct_color_writer: None,

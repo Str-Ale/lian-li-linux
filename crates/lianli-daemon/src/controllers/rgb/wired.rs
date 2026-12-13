@@ -9,7 +9,10 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 use tracing::warn;
 
+pub(super) mod lighting;
+
 struct Playback {
+    theme_colors: Vec<[u8; 3]>,
     clock: Option<Arc<super::sync_clock::SyncClock>>,
     device: Arc<dyn RgbDevice>,
     frames: Arc<Vec<Vec<[u8; 3]>>>,
@@ -24,6 +27,7 @@ struct Playback {
 
 #[derive(Default)]
 struct State {
+    lighting: lighting::Lighting,
     devices: HashMap<String, Playback>,
     stopped: bool,
 }
@@ -31,114 +35,158 @@ struct State {
 pub(super) struct WiredRenderer {
     shared: Arc<(Mutex<State>, Condvar)>,
     thread: Option<JoinHandle<()>>,
+    groups: Option<JoinHandle<()>>,
 }
 
 impl WiredRenderer {
     pub fn new() -> Self {
         let shared = Arc::new((Mutex::new(State::default()), Condvar::new()));
         let worker = shared.clone();
-        let thread = thread::spawn(move || loop {
-            let (id, device, frames, index, interval, timing, stop) = {
-                let mut state = worker.0.lock();
-                loop {
-                    if state.stopped {
-                        return;
-                    }
-                    let now = Instant::now();
-                    let due = state
-                        .devices
-                        .iter()
-                        .filter_map(|(id, p)| {
-                            p.next
-                                .filter(|&next| next <= now)
-                                .map(|next| (id.clone(), next))
-                        })
-                        .min_by_key(|(_, next)| *next);
-                    if let Some((id, _)) = due {
-                        let p = state.devices.get_mut(&id).unwrap();
-                        if p.device.rf_owned() {
-                            p.next = None;
-                            continue;
+        let thread = thread::spawn(move || {
+            let mut colors = Vec::new();
+            loop {
+                let (id, device, frames, index, themed, interval, timing, stop) = {
+                    let mut state = worker.0.lock();
+                    loop {
+                        if state.stopped {
+                            return;
                         }
-                        let index = if p.device.software_frame_delivery()
-                            == Some(RgbFrameDelivery::Streaming)
-                        {
-                            Some(p.clock.as_ref().map_or_else(
-                                || {
-                                    (p.started.elapsed().as_nanos() / p.interval.as_nanos())
-                                        as usize
-                                        % p.frames.len()
-                                },
-                                |clock| {
-                                    clock.frame_index(p.timing.interval_hundredths, p.frames.len())
-                                },
-                            ))
-                        } else {
-                            None
-                        };
-                        if let (Some(last), Some(index)) = (p.last_frame, index) {
-                            if p.frames[last] == p.frames[index] {
-                                p.next = Some(now + p.interval);
+                        let now = Instant::now();
+                        let due = state
+                            .devices
+                            .iter()
+                            .filter_map(|(id, p)| {
+                                p.next
+                                    .filter(|&next| next <= now)
+                                    .map(|next| (id.clone(), next))
+                            })
+                            .min_by_key(|(_, next)| *next);
+                        if let Some((id, _)) = due {
+                            let State {
+                                devices, lighting, ..
+                            } = &mut *state;
+                            let p = devices.get_mut(&id).unwrap();
+                            if p.device.rf_owned() {
+                                p.next = None;
                                 continue;
                             }
+                            let themed = p.clock.is_none()
+                                && lighting.frame(&id, now, p.frames[0].len(), &mut colors);
+                            if themed && p.theme_colors == colors {
+                                p.next = Some(now + lighting::INTERVAL);
+                                continue;
+                            }
+                            let index = if themed {
+                                None
+                            } else if p.device.software_frame_delivery()
+                                == Some(RgbFrameDelivery::Streaming)
+                            {
+                                Some(p.clock.as_ref().map_or_else(
+                                    || {
+                                        (p.started.elapsed().as_nanos() / p.interval.as_nanos())
+                                            as usize
+                                            % p.frames.len()
+                                    },
+                                    |clock| {
+                                        clock.frame_index(
+                                            p.timing.interval_hundredths,
+                                            p.frames.len(),
+                                        )
+                                    },
+                                ))
+                            } else {
+                                None
+                            };
+                            if let (Some(last), Some(index)) = (p.last_frame, index) {
+                                if p.frames[last] == p.frames[index] {
+                                    p.next = (p.frames.len() > 1).then_some(now + p.interval);
+                                    continue;
+                                }
+                            }
+                            p.next = None;
+                            break (
+                                id,
+                                p.device.clone(),
+                                p.frames.clone(),
+                                index,
+                                themed,
+                                p.interval,
+                                p.timing,
+                                p.stop.clone(),
+                            );
                         }
-                        break (
-                            id,
-                            p.device.clone(),
-                            p.frames.clone(),
-                            index,
-                            p.interval,
-                            p.timing,
-                            p.stop.clone(),
-                        );
-                    }
-                    if let Some(next) = state.devices.values().filter_map(|p| p.next).min() {
-                        worker
-                            .1
-                            .wait_for(&mut state, next.saturating_duration_since(now));
-                    } else {
-                        worker.1.wait(&mut state);
-                    }
-                }
-            };
-            let result = if let Some(index) = index {
-                device.set_software_animation_with_stop(&frames[index..index + 1], timing, &stop)
-            } else {
-                device.set_software_animation_with_stop(&frames, timing, &stop)
-            };
-            let mut state = worker.0.lock();
-            if let Some(p) = state
-                .devices
-                .get_mut(&id)
-                .filter(|p| Arc::ptr_eq(&p.frames, &frames))
-            {
-                match result {
-                    Ok(()) => {
-                        p.failures = 0;
-                        p.last_frame = index;
-                        p.next = if index.is_some() && frames.len() > 1 {
-                            Some(Instant::now() + interval)
+                        if let Some(next) = state.devices.values().filter_map(|p| p.next).min() {
+                            worker
+                                .1
+                                .wait_for(&mut state, next.saturating_duration_since(now));
                         } else {
-                            None
-                        };
+                            worker.1.wait(&mut state);
+                        }
                     }
-                    Err(error) => {
-                        if let Some(deferred) = error.downcast_ref::<RgbDeferred>() {
+                };
+                let result = if themed {
+                    device.set_software_animation_with_stop(
+                        std::slice::from_ref(&colors),
+                        RgbPlaybackTiming::from_millis(lianli_media::rgb::FRAME_INTERVAL_MS),
+                        &stop,
+                    )
+                } else if let Some(index) = index {
+                    device.set_software_animation_with_stop(
+                        &frames[index..index + 1],
+                        timing,
+                        &stop,
+                    )
+                } else {
+                    device.set_software_animation_with_stop(&frames, timing, &stop)
+                };
+                let mut state = worker.0.lock();
+                if let Some(p) = state
+                    .devices
+                    .get_mut(&id)
+                    .filter(|p| Arc::ptr_eq(&p.frames, &frames))
+                {
+                    match result {
+                        Ok(()) => {
+                            p.failures = 0;
+                            p.last_frame = index;
+                            if themed {
+                                std::mem::swap(&mut colors, &mut p.theme_colors);
+                            } else {
+                                p.theme_colors.clear();
+                            }
+                            // A source may have started or retired during the transfer.
+                            p.next = p.next.or_else(|| {
+                                if themed {
+                                    Some(Instant::now() + lighting::INTERVAL)
+                                } else if index.is_some() && frames.len() > 1 {
+                                    Some(Instant::now() + interval)
+                                } else {
+                                    None
+                                }
+                            });
+                        }
+                        Err(error) => {
+                            if let Some(deferred) = error.downcast_ref::<RgbDeferred>() {
+                                p.next = Some(
+                                    Instant::now()
+                                        + deferred.retry_after.clamp(
+                                            Duration::from_millis(50),
+                                            Duration::from_secs(10),
+                                        ),
+                                );
+                                continue;
+                            }
+                            // A partial USB write invalidates both cached color sources.
+                            p.last_frame = None;
+                            p.theme_colors.clear();
+                            p.failures = p.failures.saturating_add(1);
                             p.next = Some(
                                 Instant::now()
-                                    + deferred
-                                        .retry_after
-                                        .clamp(Duration::from_millis(50), Duration::from_secs(10)),
+                                    + Duration::from_millis(500 * u64::from(p.failures.min(20))),
                             );
-                            continue;
-                        }
-                        p.failures = p.failures.saturating_add(1);
-                        p.next = Some(
-                            Instant::now()
-                                + Duration::from_millis(500 * u64::from(p.failures.min(20))),
-                        );
-                        if p.failures == 1 && !lianli_transport::usb::shutting_down() {
-                            warn!("Software RGB failed for {id}; will retry: {error}");
+                            if p.failures == 1 && !lianli_transport::usb::shutting_down() {
+                                warn!("Software RGB failed for {id}; will retry: {error}");
+                            }
                         }
                     }
                 }
@@ -146,6 +194,7 @@ impl WiredRenderer {
         });
         Self {
             shared,
+            groups: None,
             thread: Some(thread),
         }
     }
@@ -215,6 +264,7 @@ impl WiredRenderer {
         state.devices.insert(
             id.to_owned(),
             Playback {
+                theme_colors: Vec::new(),
                 clock,
                 device,
                 frames: Arc::new(frames),
@@ -227,7 +277,7 @@ impl WiredRenderer {
                 stop: Arc::new(AtomicBool::new(false)),
             },
         );
-        self.shared.1.notify_one();
+        self.shared.1.notify_all();
         Ok(())
     }
 
@@ -237,14 +287,17 @@ impl WiredRenderer {
             playback.stop.store(true, Ordering::Release);
         }
         state.devices.clear();
-        self.shared.1.notify_one();
+        state.lighting.clear();
+        self.shared.1.notify_all();
     }
 
     pub fn remove(&self, id: &str) {
-        if let Some(playback) = self.shared.0.lock().devices.remove(id) {
+        let mut state = self.shared.0.lock();
+        state.lighting.remove(id);
+        if let Some(playback) = state.devices.remove(id) {
             playback.stop.store(true, Ordering::Release);
         }
-        self.shared.1.notify_one();
+        self.shared.1.notify_all();
     }
 
     pub fn stop(&mut self) {
@@ -255,7 +308,13 @@ impl WiredRenderer {
                 playback.stop.store(true, Ordering::Release);
             }
             state.devices.clear();
-            self.shared.1.notify_one();
+            state.lighting.clear();
+            self.shared.1.notify_all();
+        }
+        if let Some(thread) = self.groups.take() {
+            if thread.join().is_err() {
+                warn!("Theme fan scene worker panicked");
+            }
         }
         if let Some(thread) = self.thread.take() {
             if thread.join().is_err() {
@@ -362,6 +421,82 @@ mod tests {
 
     fn frame(value: u8) -> Vec<[u8; 3]> {
         vec![[value, 0, 0]]
+    }
+
+    fn ring_track() -> Arc<lianli_media::theme_lighting::ThemeLighting> {
+        use lianli_media::theme_lighting::ThemeLighting;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("lighting.json"),
+            r#"{"version":1,"fps":25,"frames":100,
+            "cues":[{"frame":0,"left":[28,0,0],"right":[28,0,0],"scene":[[1,2,3],[4,5,6]]}]}"#,
+        )
+        .unwrap();
+        let targets =
+            serde_json::from_str::<Vec<_>>(r#"[{"device_id":"ring","brightness":100}]"#).unwrap();
+        Arc::new(ThemeLighting::load(dir.path(), 25., &targets).unwrap())
+    }
+
+    #[test]
+    fn retiring_after_a_failed_theme_write_restores_static_and_allows_a_new_theme() {
+        use lianli_devices::winusb::lcd::H264FileEvent::Start;
+        let (device, rx) = RecordingDevice::new(RgbFrameDelivery::Streaming);
+        let mut renderer = WiredRenderer::new();
+        let ring: Arc<dyn RgbDevice> = device.clone();
+        renderer
+            .submit("ring", ring.clone(), vec![frame(6)], 100)
+            .unwrap();
+        let receive = || rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(receive(), vec![frame(6)]);
+        renderer.configure_lighting(HashMap::from([("ring".to_owned(), ring)]));
+        let output = renderer.theme_output();
+        let track = ring_track();
+        device.failures_left.store(1, Ordering::Relaxed);
+        let first = output.follow(0, track.clone(), Arc::default());
+        first.progress(Start);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while renderer.shared.0.lock().devices["ring"].failures == 0 {
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(2));
+        }
+        drop(first);
+        assert_eq!(receive(), vec![frame(6)]);
+        let second = output.follow(0, track, Arc::default());
+        second.progress(Start);
+        assert_eq!(receive(), vec![frame(28)]);
+    }
+
+    #[test]
+    fn theme_owns_only_armed_streams_and_restores_static_when_retired() {
+        use lianli_devices::winusb::lcd::H264FileEvent::*;
+        let track = ring_track();
+        let (device, rx) = RecordingDevice::new(RgbFrameDelivery::Streaming);
+        let device: Arc<dyn RgbDevice> = device;
+        let mut renderer = WiredRenderer::new();
+        renderer
+            .submit("ring", device.clone(), vec![frame(6)], 100)
+            .unwrap();
+        let receive = || rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(receive(), vec![frame(6)]);
+        let output = renderer.theme_output();
+        let job = output.follow(0, track.clone(), Arc::default());
+        job.progress(Start);
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        renderer.configure_lighting(HashMap::from([("ring".to_owned(), device)]));
+        assert_eq!(receive(), vec![frame(28)]);
+        assert!(rx.recv_timeout(Duration::from_millis(120)).is_err());
+        job.progress(Hold);
+        assert_eq!(receive(), vec![frame(6)]);
+        let stop = Arc::default();
+        let next = output.follow(0, track, Arc::clone(&stop));
+        next.progress(Start);
+        drop(job);
+        assert_eq!(receive(), vec![frame(28)]);
+        stop.store(true, Ordering::Release);
+        assert_eq!(receive(), vec![frame(6)]);
+        drop(next);
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
+        assert!(renderer.shared.0.lock().devices["ring"].next.is_none());
     }
 
     #[test]

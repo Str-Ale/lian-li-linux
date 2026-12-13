@@ -170,6 +170,7 @@ impl WinUsbLcd for Hs2OledWinUsbLcd {
         looping: bool,
         stop: &AtomicBool,
         fps: f32,
+        progress: &mut dyn FnMut(super::H264FileEvent),
     ) -> Result<()> {
         self.init_for_stream(self.core.shared_transport().hide_frames())?;
         self.capture_play_tick();
@@ -181,6 +182,7 @@ impl WinUsbLcd for Hs2OledWinUsbLcd {
             fps,
             self.core.screen().play_count,
             self.play_tick,
+            progress,
         )
     }
     fn stream_h264_reader(

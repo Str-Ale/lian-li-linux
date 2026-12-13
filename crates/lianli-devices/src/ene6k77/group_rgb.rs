@@ -364,9 +364,42 @@ impl RgbDevice for Ene6k77GroupDevice {
     }
 
     fn set_group_effects(&self, effects: &[RgbEffect]) -> Result<()> {
-        self.controller.set_group_effects(self.group, effects)?;
+        let _transaction = self.controller.rgb_transaction.lock();
+        self.controller.write_group_effects(self.group, effects)?;
         *self.effects.lock() = separate_rings(self.controller.model, effects);
         Ok(())
+    }
+
+    fn supports_theme_scenes(&self) -> bool {
+        self.controller.model == Ene6k77Model::SlInfinity
+    }
+
+    fn set_theme_scene(
+        &self,
+        colors: Option<&[[u8; 3]]>,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<()> {
+        anyhow::ensure!(self.supports_theme_scenes(), "Unsupported fan scene");
+        let _transaction = self.controller.rgb_transaction.lock();
+        if cancel.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut effects = self.effects.lock().clone();
+        if let Some(colors) = colors {
+            anyhow::ensure!(
+                colors.len() == usize::from(self.controller.fan_quantity(self.group)),
+                "Fan layout changed"
+            );
+            for effect in &mut effects {
+                *effect = RgbEffect {
+                    scope: effect.scope,
+                    colors: colors.to_vec(),
+                    brightness: 4,
+                    ..Default::default()
+                };
+            }
+        }
+        self.controller.write_group_effects(self.group, &effects)
     }
 
     fn set_zone_effect(&self, zone: u8, effect: &RgbEffect) -> Result<()> {
@@ -426,6 +459,7 @@ impl RgbDevice for Ene6k77GroupDevice {
     }
 
     fn set_mb_rgb_sync(&self, enabled: bool) -> Result<()> {
+        let _transaction = self.controller.rgb_transaction.lock();
         let sub_cmd = match self.controller.model {
             Ene6k77Model::SlFan | Ene6k77Model::SlRedragon => 0x30,
             Ene6k77Model::AlFan => 0x41,

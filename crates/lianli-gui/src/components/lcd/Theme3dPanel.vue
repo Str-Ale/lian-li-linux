@@ -10,6 +10,7 @@ import { AUTOMATIC_CATEGORIES, barMaxSuffix, metricCategory, metricLabelKey } fr
 import NumberField from "@/components/common/NumberField.vue";
 import SensorSelect from "@/components/common/SensorSelect.vue";
 import Theme3dGrid from "@/components/lcd/Theme3dGrid.vue";
+import ThemeLighting from "@/components/lcd/ThemeLighting.vue";
 
 const props = defineProps<{ entry: LcdConfig }>();
 
@@ -135,6 +136,11 @@ function onBarMax(index: number, value: number | null) {
 <template>
   <div class="theme3d-panel">
     <Theme3dGrid :selected="selectedTheme" @select="selectTheme" />
+    <ThemeLighting
+      v-if="entry.theme3d && (summary?.has_lighting || entry.theme3d.lighting?.length)"
+      :settings="entry.theme3d"
+      :available="!!summary?.has_lighting"
+    />
     <n-alert v-if="selectedTheme && !summary && store.themes.length" type="warning">
       {{ t("lcd.theme3d.missingTheme", { theme: selectedTheme }) }}
     </n-alert>

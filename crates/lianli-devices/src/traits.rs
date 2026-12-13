@@ -409,6 +409,15 @@ pub trait RgbDevice: Send + Sync {
         anyhow::bail!("Hardware group effects are unsupported")
     }
 
+    fn supports_theme_scenes(&self) -> bool {
+        false
+    }
+
+    /// A temporary per-fan palette. None restores the last ordinary group effects.
+    fn set_theme_scene(&self, _colors: Option<&[[u8; 3]]>, _cancel: &AtomicBool) -> Result<()> {
+        anyhow::bail!("Theme scenes are unsupported")
+    }
+
     fn zone_effect_modes(&self) -> Vec<RgbMode> {
         self.supported_modes()
     }
@@ -663,6 +672,12 @@ impl<T: RgbDevice + ?Sized> RgbDevice for Arc<T> {
     }
     fn set_group_effects(&self, effects: &[RgbEffect]) -> Result<()> {
         (**self).set_group_effects(effects)
+    }
+    fn supports_theme_scenes(&self) -> bool {
+        (**self).supports_theme_scenes()
+    }
+    fn set_theme_scene(&self, colors: Option<&[[u8; 3]]>, cancel: &AtomicBool) -> Result<()> {
+        (**self).set_theme_scene(colors, cancel)
     }
     fn device_name(&self) -> String {
         (**self).device_name()

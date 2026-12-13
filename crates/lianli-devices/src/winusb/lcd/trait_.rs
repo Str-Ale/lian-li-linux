@@ -25,6 +25,7 @@ pub(crate) trait WinUsbLcd: Send + Sync {
         looping: bool,
         stop: &AtomicBool,
         fps: f32,
+        progress: &mut dyn FnMut(super::H264FileEvent),
     ) -> Result<()>;
     fn stream_h264_reader(
         &mut self,

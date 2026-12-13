@@ -607,6 +607,7 @@ pub(super) enum LcdThreadMsg {
         looping: bool,
         fps: f32,
         stop: Arc<AtomicBool>,
+        lighting: Option<Arc<lianli_media::theme_lighting::ThemeLighting>>,
     },
     StreamH264Reader(LiveH264Output, f32, Arc<AtomicBool>),
     SwitchDesktop(std::sync::mpsc::SyncSender<anyhow::Result<()>>),
@@ -803,7 +804,11 @@ impl ThreadedWinUsbSender {
             }
         }
     }
-    pub(super) fn new(mut device: WinUsbLcdDevice, index: usize) -> Self {
+    pub(super) fn new(
+        mut device: WinUsbLcdDevice,
+        index: usize,
+        theme_output: crate::controllers::rgb::ThemeOutput,
+    ) -> Self {
         let shares_cooling = device.shares_cooling_transport();
         let hs2_oled_curve = *device.screen_info() == ScreenInfo::HYDROSHIFT2_OLED_CURVE;
         let transport = Some(device.shared_transport());
@@ -845,6 +850,7 @@ impl ThreadedWinUsbSender {
                         looping,
                         fps,
                         stop,
+                        lighting,
                     } => {
                         if stop.load(Ordering::Acquire) || closing_clone.load(Ordering::Acquire) {
                             continue;
@@ -853,7 +859,16 @@ impl ThreadedWinUsbSender {
                             continue;
                         };
                         device.observe_h264_transfer(observer);
-                        if let Err(e) = device.stream_h264(&path, looping, &stop, fps) {
+                        let follower = lighting
+                            .map(|lighting| theme_output.follow(index, lighting, stop.clone()));
+                        let result =
+                            device.stream_h264_observed(&path, looping, &stop, fps, &mut |event| {
+                                if let Some(follower) = &follower {
+                                    follower.progress(event);
+                                }
+                            });
+                        drop(follower);
+                        if let Err(e) = result {
                             worker_control.failed(
                                 &stop,
                                 StreamFailure::from_error(
@@ -951,6 +966,16 @@ impl ThreadedWinUsbSender {
     }
 
     pub(super) fn stream_h264(&self, path: PathBuf, looping: bool, fps: f32) -> anyhow::Result<()> {
+        self.stream_theme(path, looping, fps, None)
+    }
+
+    pub(super) fn stream_theme(
+        &self,
+        path: PathBuf,
+        looping: bool,
+        fps: f32,
+        lighting: Option<Arc<lianli_media::theme_lighting::ThemeLighting>>,
+    ) -> anyhow::Result<()> {
         self.stream_control.submit(None, |stop| {
             self.tx
                 .try_send(LcdThreadMsg::StreamH264 {
@@ -958,6 +983,7 @@ impl ThreadedWinUsbSender {
                     looping,
                     fps,
                     stop,
+                    lighting,
                 })
                 .map_err(|e| anyhow::anyhow!("LCD file stream was not accepted: {e}"))
         })?;

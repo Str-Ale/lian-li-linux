@@ -1,18 +1,18 @@
 # HydroShift II OLED Curve: experimental features
 
-This fork of [Lian Li Linux](https://github.com/sgtaziz/lian-li-linux), based on v1.3.5, adds three features for the Lian Li HydroShift II OLED Curve AIO:
+This fork of [Lian Li Linux](https://github.com/sgtaziz/lian-li-linux) builds on v1.3.5 with three features for the Lian Li HydroShift II OLED Curve AIO.
 
-- L-Connect 3D themes on the LCD;
-- control of the motorized screen;
-- screen rotation in Hyprland desktop mode.
+- 3D themes on the LCD with optional [theme lighting](#theme-lighting)
+- Control of the motorized screen
+- Screen rotation in Hyprland desktop mode
 
-Upstream already supports this AIO's LCD, RGB and pump. Everything outside these three features is upstream code, although some 3D theme changes are in LCD streaming code that other media also use. The rotation change affects every Lian Li panel in desktop mode on Hyprland, but was only tried on the OLED Curve.
+Upstream already supports this AIO's LCD, RGB and pump. Theme playback shares LCD streaming code with other media. Theme lighting uses the wired RGB renderer and the SL-Infinity hub's existing group effects. The rotation change affects every Lian Li panel in desktop mode on Hyprland, but was only tried on the OLED Curve.
 
 > **Note:** These features are experimental.
 >
 > - The protocols were reverse-engineered from USB captures of L-Connect 3, so behavior can differ between firmware revisions.
 > - The code was written and reviewed by an AI coding agent. The fork's owner tested an earlier build on a single unit; [Status](#status) shows what was checked.
-> - The fixes since then have not run on hardware. They cover the [motor position tracking](#how-the-daemon-tracks-a-move) and `hs2-motor`'s wait and exit status; the 3D theme config entry, library lookup, managed copies, handling of pre-release entries, sensor retry, overlay recovery and editor; and, for Hyprland rotation, the fallback for flipped transforms, the handling of releases before 0.57 and a faster frame copy. The Rust parts of these fixes have unit tests; the `hs2-motor` and GUI parts have none. The motor commands, step counts and calibration sequence are unchanged from the tested build.
+> - A later build loaded a pre-release configuration and ran Scarlet Oath Cinema with theme lighting. Physical checks are still pending for motor position tracking, helper exit status, managed copies, sensor and overlay recovery, the editor and the newer Hyprland rotation paths. The motor commands, step counts and calibration sequence are unchanged from the tested build.
 >
 > Read the [disclaimer](../DISCLAIMER.md) first. Neither sgtaziz nor Lian Li endorses this fork, so [report problems](#reporting-problems) with these features to the fork, not upstream.
 
@@ -22,6 +22,8 @@ Upstream already supports this AIO's LCD, RGB and pump. Everything outside these
 |---|---|---|---|
 | 3D themes | Imports L-Connect 3D themes and plays them with live sensor values | Earlier build, one unit: 3D9tech showing CPU load looked correct | Number formatting, choice of 3- or 4-digit sprites, 4-digit spacing, HideShowFrames (`0x68`) layout |
 | [Sundiver and Sundiver Cinema](#sundiver) | A 100-second flight with or without live readings | Offline checks only | Playback, gauge placement and the loop on the panel |
+| [Scarlet Oath and Cinema](#scarlet-oath) | A 50-second animated loop with or without gauges | Cinema ran on one OLED Curve | Gauge placement and live readings |
+| [Theme lighting](#theme-lighting) | Drives selected wired lights from a theme's color cues | Scarlet Oath Cinema with the OLED ring and two banks of three wired SL-Infinity fans | Display latency, LED orientation, recovery and Sundiver timing |
 | Counterflow theme | An original 3D theme, offered as a download | Earlier build, one unit: played for hours with live CPU temperature and load. Not yet run with this fork's daemon | Number formatting, choice of 3- or 4-digit sprites, 4-digit spacing |
 | 3D video background | Uses a theme's video as a template background | Not confirmed | - |
 | Screen motors | Calibration and absolute tilt and height through `hs2-motor` or IPC; relative moves in `hs2-motor` | Earlier build, one unit: the motors moved as expected after calibration. The travel time estimates are not confirmed | Travel rates, especially for tilt |
@@ -31,7 +33,7 @@ For all three features:
 
 - Do not drive the device from L-Connect 3 (for example in a VM with USB passthrough) and from this daemon at the same time.
 - Device state, such as brightness and the screen's position, survives daemon restarts.
-- On the OLED Curve, 3D themes and rotation can only affect the display. The motors move hardware: read their [warning](#screen-motors).
+- Theme lighting can change selected LEDs. Themes and rotation leave the screen motors alone. Read the [motor warning](#screen-motors) before moving the panel.
 
 ## Installing the fork
 
@@ -68,7 +70,38 @@ Both scripts run with `/usr/bin/python3`. `hs2-motor` needs no extra modules. `h
 
 L-Connect 3 offers "3D themes" for the OLED Curve: H.264 videos with sprites that show live sensor values. The daemon loops the unmodified video on the panel. About once a second it pushes a transparent overlay with the current values, as L-Connect does.
 
-The fork offers three original themes in the [gallery](https://lianlinux.ezpztool.ch/). [Sundiver and Sundiver Cinema](#sundiver) share one download. [Counterflow](#counterflow) has its own. All three work independently of L-Connect 3 files. The fork ships none of Lian Li's videos, sprites or templates. You can [import those separately](#import-the-themes) from your own installation.
+The [gallery](https://lianlinux.ezpztool.ch/) offers five original themes. [Scarlet Oath](#scarlet-oath) and [Sundiver](#sundiver) each include a Cinema edition. [Counterflow](#counterflow) has its own download. All five work independently of L-Connect 3 files. The fork ships none of Lian Li's videos, sprites or templates. You can [import those separately](#import-the-themes) from your own installation.
+
+### Scarlet Oath
+
+A paper crane lights up a rainy city. This 2D animation uses the fork's **3D theme** playback mode. The 50-second loop runs at 25 fps. Scarlet Oath displays two live gauges with a choice of 19 metrics. Scarlet Oath Cinema leaves the whole picture clear. The panel plays silently. The film contains lightning flashes.
+
+1. [Install the fork](#installing-the-fork) and enable **Use H.264** for the OLED Curve.
+2. Get `Scarlet-Oath-HS2.tar.gz` and `Install-Scarlet-Oath.sh` from the [Scarlet Oath release](https://github.com/Str-Ale/lian-li-linux/releases/tag/scarlet-oath-1). Keep them in the same directory. For the user service, run the following from there as your desktop user.
+
+   ```bash
+   echo "392db8050552fe47c1ddc174709cae092d3161a4a1f7c14ee56c458dfbd1ecdc  Install-Scarlet-Oath.sh" | sha256sum -c - &&
+     bash ./Install-Scarlet-Oath.sh
+   ```
+
+   The installer verifies the archive and stops if either theme folder already exists. The two editions share video files through hard links. Keep the folders together. For the system service, follow [With the system service](#with-the-system-service) after extraction.
+3. Open **LCD → 3D theme → Refresh**, choose either tile and click **Save all**.
+
+Scarlet Oath Cinema streamed across two loops with a 45-LED ring and six wired fans on one system. Fan and pump readings remained active. The setup logged occasional slow H.264 transfers and a buffer warning when switching media. The live gauges and the fix for restoring static colors after a failed write have been checked offline.
+
+### Theme lighting
+
+[![Rendered simulation of the split red and blue OLED ring and two banks of fans](screenshots/scarlet-oath-rgb.jpg)](https://lianlinux.ezpztool.ch/#lighting)
+
+[Watch the rendered simulations](https://lianlinux.ezpztool.ch/#lighting) or [download the tracks and films](https://github.com/Str-Ale/lian-li-linux/releases/tag/scarlet-oath-1).
+
+An optional `lighting.json` next to `theme.json` can extend the movie's colors onto the OLED ring and selected wired devices. Lighting is off by default. Some tracks contain bright flashes.
+
+With a matching fork daemon and GUI, save a regular RGB effect first, enable **Use H.264**, then open **3D theme** and choose **Refresh**. Select a theme with a track, choose devices under **Follow theme lighting · Experimental** and **Save all**. Clear the selections and save to return to your regular effects.
+
+The daemon estimates playback time from USB transfers. Each loop provides another timing reference. The screen reports buffer status without a display timestamp, so use **Delay** to line up the physical lights. The SL-Infinity hub changes per-fan colors at scene boundaries. The OLED ring can follow the transitions between them.
+
+See the [lighting tracks and setup guide](../tools/hs2-theme-lighting/README.md) for Scarlet Oath and Sundiver, calibration and the file format.
 
 ### Sundiver
 

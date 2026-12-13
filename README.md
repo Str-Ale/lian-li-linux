@@ -19,26 +19,25 @@
 > packages listed further down install upstream, not this fork. Report problems with these
 > features in [this fork's issues](https://github.com/Str-Ale/lian-li-linux/issues), not upstream.
 
-<h2 align="center">3D themes for the HydroShift II OLED Curve</h2>
+<h2 align="center">Scarlet Oath · OLED themes and synchronized lighting</h2>
 
 <p align="center">
-  <a href="https://lianlinux.ezpztool.ch/"><img src="docs/screenshots/hs2-themes.jpg" width="960" alt="Open the theme gallery. Sundiver flies past an eclipse above previews of Sundiver, Sundiver Cinema and Counterflow. The gauges show simulated readings."></a>
+  <a href="https://lianlinux.ezpztool.ch/"><img src="docs/screenshots/hs2-themes.jpg" width="960" alt="Open the HydroShift II OLED Curve gallery. Scarlet Oath under a blue moon above previews of Scarlet Oath, Sundiver and Counterflow."></a>
 </p>
 
 <p align="center">
-  <strong><a href="https://lianlinux.ezpztool.ch/">Explore the gallery</a></strong> ·
-  <a href="docs/hs2-oled-curve.md#sundiver">Install Sundiver and Cinema</a> ·
-  <a href="docs/hs2-oled-curve.md#counterflow">Install Counterflow</a> ·
-  <a href="https://github.com/Str-Ale/lian-li-linux/releases/tag/sundiver-1">Download the film and score</a>
+  <strong><a href="https://github.com/Str-Ale/lian-li-linux/releases/tag/scarlet-oath-1">Get Scarlet Oath and RGB tracks</a></strong> ·
+  <a href="https://lianlinux.ezpztool.ch/#lighting">Watch RGB simulations</a> ·
+  <a href="docs/hs2-oled-curve.md#3d-themes">Install themes</a>
 </p>
 
-Three ships cross four worlds in one continuous shot. Watch the next world move inside
-each gate before the ships reach it. **Sundiver** adds two live readings to the flight.
-**Sundiver Cinema** gives the whole screen to the scenery. For a slower loop,
-**Counterflow** sends two currents through a rotating lattice.
+In [Scarlet Oath](docs/hs2-oled-curve.md#scarlet-oath), a paper crane takes flight and the city turns red.
+In [Sundiver](docs/hs2-oled-curve.md#sundiver), three ships cross four worlds in one continuous shot.
+Choose live readings or a clean Cinema view. [Counterflow](docs/hs2-oled-curve.md#counterflow) follows two currents through a rotating lattice.
 
-The previews use simulated readings. Both Sundiver editions passed offline checks.
-Playback on a physical OLED Curve still needs testing.
+Optional [theme lighting](tools/hs2-theme-lighting/README.md) carries the film's colors onto the
+HydroShift II OLED Curve ring and compatible wired devices. Scarlet Oath Cinema ran on one
+unit with two SL-Infinity fan banks. Gallery readings and RGB previews are simulated. Both films contain flashes.
 
 ## Desktop app
 

@@ -555,6 +555,7 @@ impl Slot {
 }
 
 pub struct Theme3dAsset {
+    pub lighting: Option<std::sync::Arc<crate::theme_lighting::ThemeLighting>>,
     id: String,
     video: PathBuf,
     fps: f32,
@@ -631,6 +632,15 @@ impl Theme3dAsset {
             Some(DigitSprites::load(&sprites)?)
         };
         Ok(Self {
+            lighting: settings
+                .and_then(|settings| {
+                    crate::theme_lighting::ThemeLighting::load(
+                        dir,
+                        manifest.fps,
+                        &settings.lighting,
+                    )
+                })
+                .map(std::sync::Arc::new),
             id: manifest.id,
             video,
             fps: manifest.fps,
@@ -896,6 +906,7 @@ mod tests {
     fn long_values_stay_on_canvas() {
         let theme = themes_dir().join("3D9tech");
         let settings = Theme3dSettings {
+            lighting: Vec::new(),
             theme: "3D9tech".into(),
             slots: vec![Theme3dSlotConfig {
                 metric: Some("CPUFAN".into()),
@@ -931,6 +942,39 @@ mod tests {
             "index": 0, "type": "video", "path": video, "theme3d": {"theme": theme, "slots": []}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn track_requires_explicit_targets_and_never_blocks_video() {
+        let library = tempfile::tempdir().unwrap();
+        let dir = library.path().join("3D9tech");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("theme.json"), MANIFEST).unwrap();
+        std::fs::write(dir.join("video.h264"), b"").unwrap();
+        let path = dir.join("lighting.json");
+        std::fs::write(
+            &path,
+            r#"{"version":1,"fps":25,"frames":100,"cues":[
+          {"frame":0,"left":[0,0,0],"right":[1,2,3],"scene":[[1,2,3],[2,3,4]]}
+        ]}"#,
+        )
+        .unwrap();
+        let mut cfg = theme_entry("3D9tech", &dir.join("video.mp4"));
+        let loads_lighting = |cfg: &LcdConfig| {
+            let asset =
+                Theme3dAsset::load(&dir.join("theme.json"), cfg.theme3d_settings(), &[]).unwrap();
+            asset.lighting.is_some()
+        };
+        assert!(!loads_lighting(&cfg));
+        let before = lianli_shared::config::config_identity(&cfg);
+        cfg.theme3d.as_mut().unwrap().lighting =
+            serde_json::from_str(r#"[{"device_id":"ring","brightness":65}]"#).unwrap();
+        assert_ne!(before, lianli_shared::config::config_identity(&cfg));
+        assert!(loads_lighting(&cfg));
+        std::fs::write(&path, b"malformed").unwrap();
+        assert!(!loads_lighting(&cfg));
+        std::fs::remove_file(path).unwrap();
+        assert!(!loads_lighting(&cfg));
     }
 
     #[test]
@@ -1003,6 +1047,7 @@ mod tests {
         let theme_json = themes_dir().join("3D9tech/theme.json");
         let reading = |value: f32| {
             let settings = Theme3dSettings {
+                lighting: Vec::new(),
                 theme: "3D9tech".into(),
                 slots: vec![Theme3dSlotConfig {
                     metric: None,
@@ -1077,6 +1122,7 @@ mod tests {
             .map(|lookup| SlotSensor::new(lookup, &[], prepared))
             .collect();
         Theme3dAsset {
+            lighting: None,
             id: "t".into(),
             video: PathBuf::new(),
             fps: 25.0,

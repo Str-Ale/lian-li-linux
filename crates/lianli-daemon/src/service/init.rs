@@ -846,6 +846,7 @@ impl ServiceManager {
         }
 
         let mut controller = RgbController::new(wired_rgb, wireless);
+        self.controllers.theme_output = controller.theme_output();
 
         // Start thermal alert monitor and share override state with RGB controller
         let thermal_settings = self

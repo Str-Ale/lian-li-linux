@@ -34,6 +34,15 @@ use self::trait_::BoxedWinUsbLcd;
 
 pub struct WinUsbLcdDevice(BoxedWinUsbLcd, u16);
 
+/// File delivery milestones. The panel can still have buffered video at each milestone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum H264FileEvent {
+    Start,
+    Chunk,
+    Loop,
+    Hold,
+}
+
 impl WinUsbLcdDevice {
     pub fn open(device: Device<UsbContext>, pid: u16) -> Result<Self> {
         Ok(Self(make_device(device, pid)?, pid))
@@ -143,8 +152,19 @@ impl WinUsbLcdDevice {
         stop: &std::sync::atomic::AtomicBool,
         fps: f32,
     ) -> Result<()> {
+        self.stream_h264_observed(path, looping, stop, fps, &mut |_| {})
+    }
+
+    pub fn stream_h264_observed(
+        &mut self,
+        path: &std::path::Path,
+        looping: bool,
+        stop: &std::sync::atomic::AtomicBool,
+        fps: f32,
+        progress: &mut dyn FnMut(H264FileEvent),
+    ) -> Result<()> {
         self.shared_transport().ensure_storage_ready()?;
-        self.0.stream_h264(path, looping, stop, fps)
+        self.0.stream_h264(path, looping, stop, fps, progress)
     }
 
     pub fn observe_h264_transfer(

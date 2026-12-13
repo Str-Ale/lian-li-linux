@@ -18,6 +18,9 @@ pub struct Ene6k77Controller {
     firmware: Option<Ene6k77Firmware>,
     /// Number of fans configured per group [group0, group1, group2, group3].
     fan_quantities: Mutex<[u8; 4]>,
+    // A group RGB commit repeats the fan quantity. Serialize it with quantity changes,
+    // while allowing cooling reports between RGB commands.
+    pub(super) rgb_transaction: Mutex<()>,
 }
 
 impl Ene6k77Controller {
@@ -31,6 +34,7 @@ impl Ene6k77Controller {
             pid,
             firmware: None,
             fan_quantities: Mutex::new([0; 4]),
+            rgb_transaction: Mutex::new(()),
         };
 
         ctrl.initialize()?;
@@ -100,6 +104,11 @@ impl Ene6k77Controller {
     /// Set fan quantity for a group. Tells the controller how many fans are
     /// connected, which affects RPM reporting accuracy.
     pub fn set_fan_quantity(&self, group: u8, quantity: u8) -> Result<()> {
+        let _transaction = self.rgb_transaction.lock();
+        self.write_fan_quantity(group, quantity)
+    }
+
+    fn write_fan_quantity(&self, group: u8, quantity: u8) -> Result<()> {
         if group >= 4 {
             bail!("Group index {group} out of range (0-3)");
         }
@@ -229,13 +238,18 @@ impl Ene6k77Controller {
     }
 
     pub fn set_group_effects(&self, group: u8, effects: &[RgbEffect]) -> Result<()> {
+        let _transaction = self.rgb_transaction.lock();
+        self.write_group_effects(group, effects)
+    }
+
+    pub(super) fn write_group_effects(&self, group: u8, effects: &[RgbEffect]) -> Result<()> {
         if effects.is_empty() {
             return Ok(());
         }
         for effect in effects {
             self.write_group_effect(group, effect)?;
         }
-        self.set_fan_quantity(group, self.fan_quantity(group))?;
+        self.write_fan_quantity(group, self.fan_quantity(group))?;
         let frame = self.model.frame_commit_value();
         self.send_feature(&[REPORT_ID, 0x60, (frame >> 8) as u8, frame as u8])?;
         thread::sleep(CMD_DELAY);
@@ -857,9 +871,43 @@ mod tests {
                 pid: 0,
                 firmware: None,
                 fan_quantities: Mutex::new([2; 4]),
+                rgb_transaction: Mutex::new(()),
             }),
             reports,
         )
+    }
+
+    #[test]
+    fn sl_infinity_scenes_use_native_fan_colors_and_restore_the_ordinary_effects() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let (controller, reports) = recorded_controller(Ene6k77Model::SlInfinity, false);
+        let (_, group) = controller.group_devices().remove(0);
+        assert!(group.supports_theme_scenes());
+        let cancel = AtomicBool::new(false);
+        group
+            .set_all_effects(&RgbEffect {
+                colors: vec![[7, 8, 9]],
+                ..Default::default()
+            })
+            .unwrap();
+        let normal = std::mem::take(&mut *reports.lock());
+        group
+            .set_theme_scene(Some(&[[1, 2, 3], [4, 5, 6]]), &cancel)
+            .unwrap();
+        let scene = std::mem::take(&mut *reports.lock());
+        assert_eq!(scene.len(), normal.len());
+        for (port, n) in [(0, 8), (1, 12)] {
+            let packet = scene.iter().find(|p| p[1] == (0x30 | port)).unwrap();
+            assert_eq!(&packet[2..2 + n * 3], [1, 3, 2].repeat(n));
+            assert_eq!(&packet[2 + n * 3..2 + n * 6], [4, 6, 5].repeat(n));
+        }
+        assert_eq!(controller.fan_quantity(0), 2);
+        group.set_theme_scene(None, &cancel).unwrap();
+        assert_eq!(*reports.lock(), normal);
+        reports.lock().clear();
+        cancel.store(true, Ordering::Release);
+        group.set_theme_scene(Some(&[[1; 3]; 2]), &cancel).unwrap();
+        assert!(reports.lock().is_empty());
     }
 
     #[test]

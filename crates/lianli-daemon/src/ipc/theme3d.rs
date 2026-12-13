@@ -20,6 +20,8 @@ fn summarize(folder: PathBuf, manifest: Theme3dManifest) -> Theme3dSummary {
         .map(|bytes| super::server::base64_encode(&bytes))
         .unwrap_or_default();
     Theme3dSummary {
+        has_lighting: lianli_media::theme_lighting::LightingTrack::load(&folder, manifest.fps)
+            .is_some(),
         theme_json: folder.join("theme.json"),
         video_mp4: folder.join(&manifest.video_mp4),
         id: manifest.id,

@@ -16,6 +16,7 @@ pub mod startup_image;
 mod temporary_media;
 pub use temporary_media::TemporaryMedia;
 pub mod theme3d;
+pub mod theme_lighting;
 pub use theme3d::Theme3dAsset;
 pub mod validation;
 pub mod video;

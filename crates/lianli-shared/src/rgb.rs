@@ -937,6 +937,8 @@ mod led_count_tests {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RgbDeviceCapabilities {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_lighting: Option<ThemeLightingMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fan_led_count_control: Option<RgbLedCountControl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_reason: Option<String>,
@@ -1029,6 +1031,14 @@ impl RgbEffectParameters {
 pub struct RgbRegionParameters {
     pub scope: RgbScope,
     pub effects: Vec<RgbEffectParameters>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeLightingMode {
+    Ring,
+    Strip,
+    FanScenes,
 }
 
 impl RgbDeviceCapabilities {

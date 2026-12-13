@@ -492,6 +492,13 @@ impl ServiceManager {
                     }
                 }
 
+                let winusb = |device| {
+                    LcdBackend::WinUsb(ThreadedWinUsbSender::new(
+                        device,
+                        cfg_idx,
+                        self.controllers.theme_output.clone(),
+                    ))
+                };
                 let backend_result: anyhow::Result<LcdBackend> =
                     match lcd_backend_kind(candidate.family) {
                         Some(LcdBackendKind::Slv3) => {
@@ -506,14 +513,14 @@ impl ServiceManager {
                                     Arc::clone(transport),
                                     candidate.pid,
                                 )
-                                .map(|d| LcdBackend::WinUsb(ThreadedWinUsbSender::new(d, cfg_idx)))
+                                .map(winusb)
                             } else {
                                 let device = Device::clone(candidate.usb_device.as_ref().unwrap());
                                 lianli_devices::winusb::lcd::WinUsbLcdDevice::open(
                                     device,
                                     candidate.pid,
                                 )
-                                .map(|d| LcdBackend::WinUsb(ThreadedWinUsbSender::new(d, cfg_idx)))
+                                .map(winusb)
                             }
                         }
                         Some(LcdBackendKind::WinUsb) => {
@@ -522,7 +529,7 @@ impl ServiceManager {
                                 device,
                                 candidate.pid,
                             )
-                            .map(|d| LcdBackend::WinUsb(ThreadedWinUsbSender::new(d, cfg_idx)))
+                            .map(winusb)
                         }
                         Some(LcdBackendKind::HidAio) => {
                             if let Some(d) =
