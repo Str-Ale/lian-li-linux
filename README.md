@@ -19,10 +19,28 @@
 > packages listed further down install upstream, not this fork. Report problems with these
 > features in [this fork's issues](https://github.com/Str-Ale/lian-li-linux/issues), not upstream.
 
+<h2 align="center">3D themes for the HydroShift II OLED Curve</h2>
+
 <p align="center">
-  <a href="docs/hs2-oled-curve.md#counterflow"><picture><source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Str-Ale/lian-li-linux/main/docs/screenshots/counterflow.jpg"><img src="docs/screenshots/counterflow.webp" width="640" alt="Counterflow with simulated readings: a gyroid lattice cube with amber and cyan coolant, between CPU temperature and CPU load readouts"></picture></a><br>
-  <em>Counterflow, this fork's own 3D theme for the OLED Curve, shown with simulated readings. <a href="docs/hs2-oled-curve.md#counterflow">Download and install it</a>.</em>
+  <a href="https://lianlinux.ezpztool.ch/"><img src="docs/screenshots/hs2-themes.jpg" width="960" alt="Open the theme gallery. Sundiver flies past an eclipse above previews of Sundiver, Sundiver Cinema and Counterflow. The gauges show simulated readings."></a>
 </p>
+
+<p align="center">
+  <strong><a href="https://lianlinux.ezpztool.ch/">Explore the gallery</a></strong> ·
+  <a href="docs/hs2-oled-curve.md#sundiver">Install Sundiver and Cinema</a> ·
+  <a href="docs/hs2-oled-curve.md#counterflow">Install Counterflow</a> ·
+  <a href="https://github.com/Str-Ale/lian-li-linux/releases/tag/sundiver-1">Download the film and score</a>
+</p>
+
+Three ships cross four worlds in one continuous shot. Watch the next world move inside
+each gate before the ships reach it. **Sundiver** adds two live readings to the flight.
+**Sundiver Cinema** gives the whole screen to the scenery. For a slower loop,
+**Counterflow** sends two currents through a rotating lattice.
+
+The previews use simulated readings. Both Sundiver editions passed offline checks.
+Playback on a physical OLED Curve still needs testing.
+
+## Desktop app
 
 <table>
   <tr>
@@ -289,9 +307,8 @@ others rely on community testing, so bug reports are welcome.
 
 This fork's HydroShift II OLED Curve features were written and reviewed by an AI coding
 agent; the fork's owner tested an earlier build on one unit, and the fixes since then
-have not run on hardware. Counterflow, the fork's own 3D theme, was made by Claude, an
-AI model by Anthropic: its video, sprites and preview, and the unpublished program that
-rendered the video.
+have not run on hardware. The maintainer worked with Claude on Counterflow and with
+OpenAI Codex on the Sundiver themes, their original score and the theme gallery.
 
 ## License
 

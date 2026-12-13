@@ -25,7 +25,9 @@ You are solely responsible for your hardware, its cooling and your use of this f
 
 ## Third parties
 
-L-Connect 3's 3D theme videos, sprites and templates belong to Lian Li or its licensors. This fork neither distributes nor licenses them. You import them from your own L-Connect 3 installation and must have the right to use them. Counterflow, the 3D theme this fork offers as a download, was made for this fork: it contains no Lian Li content and is offered under the MIT license, as the `CREDITS.md` in its folder explains.
+L-Connect 3's 3D theme videos, sprites and templates belong to Lian Li or its licensors. This fork neither distributes nor licenses them. You import them from your own L-Connect 3 installation and must have the right to use them.
+
+Sundiver, Sundiver Cinema and Counterflow were made for this fork. Their downloads contain no Lian Li media. Counterflow's `CREDITS.md` explains its MIT license and font credit.
 
 Lian Li, L-Connect and HydroShift are trademarks of their owners. This fork is not affiliated with, sponsored or endorsed by Lian Li or the upstream maintainer, sgtaziz.
 

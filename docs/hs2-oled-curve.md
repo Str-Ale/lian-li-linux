@@ -21,6 +21,7 @@ Upstream already supports this AIO's LCD, RGB and pump. Everything outside these
 | Feature | What it does | Hardware check | Provisional |
 |---|---|---|---|
 | 3D themes | Imports L-Connect 3D themes and plays them with live sensor values | Earlier build, one unit: 3D9tech showing CPU load looked correct | Number formatting, choice of 3- or 4-digit sprites, 4-digit spacing, HideShowFrames (`0x68`) layout |
+| [Sundiver and Sundiver Cinema](#sundiver) | A 100-second flight with or without live readings | Offline checks only | Playback, gauge placement and the loop on the panel |
 | Counterflow theme | An original 3D theme, offered as a download | Earlier build, one unit: played for hours with live CPU temperature and load. Not yet run with this fork's daemon | Number formatting, choice of 3- or 4-digit sprites, 4-digit spacing |
 | 3D video background | Uses a theme's video as a template background | Not confirmed | - |
 | Screen motors | Calibration and absolute tilt and height through `hs2-motor` or IPC; relative moves in `hs2-motor` | Earlier build, one unit: the motors moved as expected after calibration. The travel time estimates are not confirmed | Travel rates, especially for tilt |
@@ -67,7 +68,35 @@ Both scripts run with `/usr/bin/python3`. `hs2-motor` needs no extra modules. `h
 
 L-Connect 3 offers "3D themes" for the OLED Curve: H.264 videos with sprites that show live sensor values. The daemon loops the unmodified video on the panel. About once a second it pushes a transparent overlay with the current values, as L-Connect does.
 
-The fork ships none of Lian Li's videos, sprites or templates. You import them from your own L-Connect 3 installation. The one theme the fork offers itself is [Counterflow](#counterflow), its own design.
+The fork offers three original themes in the [gallery](https://lianlinux.ezpztool.ch/). [Sundiver and Sundiver Cinema](#sundiver) share one download. [Counterflow](#counterflow) has its own. All three work independently of L-Connect 3 files. The fork ships none of Lian Li's videos, sprites or templates. You can [import those separately](#import-the-themes) from your own installation.
+
+### Sundiver
+
+<picture>
+  <source media="(prefers-reduced-motion: reduce)" srcset="https://raw.githubusercontent.com/Str-Ale/lian-li-linux/main/docs/screenshots/sundiver.jpg">
+  <img src="screenshots/sundiver.webp" width="640" alt="Three ships fly through a gate toward an ocean of ice spires. Simulated CPU temperature and load appear below.">
+</picture>
+
+Three ships fly through a ring system, an icy ocean, an eclipse and a shoal of glowing jellyfish. Both editions loop the same silent 100-second video at 25 fps. **Sundiver** shows CPU temperature and load by default. Each gauge supports [19 metrics](#choose-a-theme). **Sundiver Cinema** hides both gauges.
+
+The [Sundiver release](https://github.com/Str-Ale/lian-li-linux/releases/tag/sundiver-1) includes the theme pack, a panel preview with simulated readings, a 50 fps film with sound and the original music in FLAC. Only `Sundiver-HS2.tar.gz` (622 MiB) goes in the installation steps below.
+
+1. [Install the fork](#installing-the-fork) and enable **Use H.264** for the OLED Curve on the **Devices** page.
+2. For the user service, start in an empty directory. Download the pack, check its SHA-256 digest and extract both folders together. The two editions share video files through hard links. Keep them on the same filesystem and avoid editing either copy in place.
+
+   ```bash
+   library="${XDG_CONFIG_HOME:-$HOME/.config}/lianli/3d-themes" &&
+     curl -fLO https://github.com/Str-Ale/lian-li-linux/releases/download/sundiver-1/Sundiver-HS2.tar.gz &&
+     echo "d0997676c0bad06cf98a54ba2ab5402c93636337a1f6bf78823be1ebadc5eb47  Sundiver-HS2.tar.gz" | sha256sum -c - &&
+     mkdir -p "$library" &&
+     tar --no-same-owner --keep-old-files -xzf Sundiver-HS2.tar.gz -C "$library"
+   ```
+
+   The command keeps existing files. If either folder already exists, move it out of the library before installing an update. For the system service, follow [With the system service](#with-the-system-service) after extracting into the user library.
+
+3. Open the **LCD** page, select **3D theme**, click **Refresh** and look for both tiles. [Choose a theme](#choose-a-theme) and click **Save all**. If the tiles are missing, check the library next to the daemon's **Configuration file** in **Settings**.
+
+The fork loaded both themes and drew all 19 metrics with supplied values offline. Two consecutive passes through the encoded video produced matching sequences of 2,500 downscaled luma frames. The physical display, the gauge positions on the curve and the loop on the device still need testing.
 
 ### Counterflow
 
