@@ -41,6 +41,7 @@ pub struct DaemonState {
     pub startup_image: Option<lianli_shared::startup_image::StartupImageStatus>,
     pub startup_image_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub info: DaemonInfo,
+    pub(crate) screen_jobs: Arc<super::screen_motor::ScreenJobs>,
     pub write_gate: Arc<lianli_control::write_gate::ServiceWriteGate>,
     pub config: Option<AppConfig>,
     pub runtime_hid_backend: Option<lianli_shared::config::HidBackend>,
@@ -117,6 +118,7 @@ impl DaemonState {
         Self {
             startup_image: None,
             startup_image_cancel: None,
+            screen_jobs: Default::default(),
             info: DaemonInfo {
                 version: build.version,
                 protocol_version: build.protocol_version,
@@ -456,9 +458,24 @@ fn handle_request(
             device_id,
             angle,
             height,
-        } => super::screen_motor::set_position(state, device_id, angle, height),
+        } => super::screen_motor::set_position(state, device_id, angle, height, tx),
         IpcRequest::CalibrateScreenPosition { device_id } => {
-            super::screen_motor::calibrate(state, device_id)
+            super::screen_motor::calibrate(state, device_id, tx)
+        }
+        IpcRequest::RunScreenSequence {
+            device_id,
+            expected_tilt_steps,
+            expected_height_steps,
+            steps,
+        } => super::screen_motor::run_sequence(
+            state,
+            device_id,
+            (expected_tilt_steps, expected_height_steps),
+            steps,
+            tx,
+        ),
+        IpcRequest::CancelScreenSequence { device_id, run_id } => {
+            super::screen_motor::cancel_sequence(state, &device_id, &run_id)
         }
         IpcRequest::SetFanDirection {
             device_id,

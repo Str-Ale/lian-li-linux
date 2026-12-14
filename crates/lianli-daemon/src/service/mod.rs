@@ -674,6 +674,7 @@ impl ServiceManager {
         drop(startup);
         if signals.requested() {
             let _shutdown = monitor.enter("shutdown");
+            self.ipc.state.lock().screen_jobs.shutdown();
             self.shutdown();
             return Ok(false);
         }
@@ -1203,6 +1204,7 @@ impl ServiceManager {
         }
 
         let _shutdown = monitor.enter("shutdown");
+        self.ipc.state.lock().screen_jobs.shutdown();
         stream_worker.stop();
         self.shutdown();
         Ok(self.restart_requested && !signals.requested())

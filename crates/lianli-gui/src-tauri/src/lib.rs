@@ -18,7 +18,7 @@ use command_error::CommandError;
 use ipc::PollResult;
 use lianli_shared::ui_message::UiMessage;
 use serde_json::Value;
-use tauri::{Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 /// Whether we are running under a Wayland session.
 fn is_wayland() -> bool {
@@ -398,6 +398,17 @@ fn open_secondary_window(
         .map_err(|e| format!("failed to create {label} window: {e}"))
 }
 
+fn screen_preset_id(args: &[String]) -> Option<&str> {
+    let [program, flag, id] = args else {
+        return None;
+    };
+    if std::path::Path::new(program).file_name()? != "lianli-gui" || flag != "--screen-preset" {
+        return None;
+    }
+    (id.len() == 32 && id.bytes().all(|c| matches!(c, b'0'..=b'9' | b'a'..=b'f')))
+        .then_some(id.as_str())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     std::env::set_var("__NV_DISABLE_EXPLICIT_SYNC", "1");
@@ -415,8 +426,14 @@ pub fn run() {
     gio::glib::set_prgname(Some(context.config().identifier.as_str()));
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            tray::show_main_window(app);
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            let Some(id) = screen_preset_id(&args) else {
+                tray::show_main_window(app);
+                return;
+            };
+            if let Err(error) = app.emit_to("main", "screen-preset", id) {
+                tracing::warn!("Cannot forward screen preset to the main window: {error}");
+            }
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
@@ -479,4 +496,43 @@ pub fn run() {
         })
         .run(context)
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::screen_preset_id;
+
+    #[test]
+    fn screen_preset_requires_an_exact_secondary_invocation() {
+        let id = "0123456789abcdef".repeat(2);
+        for program in ["lianli-gui", "/usr/bin/lianli-gui"] {
+            let args = [program, "--screen-preset", &id].map(String::from);
+            assert_eq!(screen_preset_id(&args), Some(id.as_str()));
+        }
+        let mut args = ["lianli-gui", "--screen-preset", &id, "extra"].map(String::from);
+        assert_eq!(screen_preset_id(&args[..1]), None);
+        assert_eq!(screen_preset_id(&args[..2]), None);
+        assert_eq!(screen_preset_id(&args), None);
+        args[0] = "other".into();
+        assert_eq!(screen_preset_id(&args[..3]), None);
+        args[0] = "lianli-gui".into();
+        args[1] = "--screen-preset-extra".into();
+        assert_eq!(screen_preset_id(&args[..3]), None);
+    }
+
+    #[test]
+    fn screen_preset_rejects_invalid_ids() {
+        for id in [
+            "1".repeat(31),
+            "1".repeat(33),
+            "A".repeat(32),
+            "g".repeat(32),
+            "é".repeat(16),
+            format!("{} ", "a".repeat(31)),
+            format!("{};", "a".repeat(31)),
+        ] {
+            let args = ["lianli-gui".into(), "--screen-preset".into(), id];
+            assert_eq!(screen_preset_id(&args), None);
+        }
+    }
 }

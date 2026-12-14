@@ -26,7 +26,7 @@ Upstream already supports this AIO's LCD, RGB and pump. Theme playback shares LC
 | [Theme lighting](#theme-lighting) | Drives selected wired lights from a theme's color cues | Scarlet Oath Cinema with the OLED ring and two banks of three wired SL-Infinity fans | Display latency, LED orientation, recovery and Sundiver timing |
 | Counterflow theme | An original 3D theme, offered as a download | Earlier build, one unit: played for hours with live CPU temperature and load. Not yet run with this fork's daemon | Number formatting, choice of 3- or 4-digit sprites, 4-digit spacing |
 | 3D video background | Uses a theme's video as a template background | Not confirmed | - |
-| Screen motors | Calibration and absolute tilt and height through `hs2-motor` or IPC; relative moves in `hs2-motor` | Earlier build, one unit: the motors moved as expected after calibration. The travel time estimates are not confirmed | Travel rates, especially for tilt |
+| Screen motors | [Motion planner](#plan-a-movement), saved presets, keyboard shortcuts, calibration and `hs2-motor` | One unit moved after calibration on an earlier build. The planner and sequence execution have only been tested in software. | Physical playback, cancellation, global shortcuts and travel rates, especially for tilt |
 | Hyprland rotation | Keeps the monitor rule's transform (0-3) in desktop mode, on every Lian Li panel, and streams flipped transforms (4-7) unrotated | Earlier build, one OLED Curve on Hyprland 0.57: transforms 1 and 3 worked. 180° turns, other panels, Hyprland before 0.57 and the flipped fallback are not confirmed | - |
 
 For all three features:
@@ -297,7 +297,7 @@ A service switch that copies settings refuses a config or profile that still has
 
 ## Screen motors
 
-The OLED Curve's screen tilts from 0 to 45° (270 motor steps, 6 per degree). Its height runs from 0 to 100% (1771 steps). The daemon drives both motors through the LED controller, and `hs2-motor` is a small command-line client for it. There is no GUI control.
+The OLED Curve's screen tilts from 0 to 45° (270 motor steps, 6 per degree). Its height runs from 0 to 100% (1771 steps). The daemon drives both motors through the LED controller. Use **Motion** in the desktop app to plan a sequence or `hs2-motor` on the command line for individual moves.
 
 > **Warning:** The motors do not report their position. The daemon tracks only its own moves, and calculates every move from the position it stored.
 >
@@ -307,13 +307,32 @@ The OLED Curve's screen tilts from 0 to 45° (270 motor steps, 6 per degree). It
 > - the screen was moved by hand;
 > - a move was blocked, or a motor stalled;
 > - the AIO lost power or was reset while the screen was moving;
-> - the AIO was remounted.
+> - the AIO was replaced or remounted, or the other service moved it.
 >
 > A move from a wrong position can drive the screen further than intended: into an end stop, the case, cables, the GPU or a side panel. Nothing detects collisions or stalls.
 >
 > Nothing in this fork can stop a move once the firmware has accepted it. Ctrl-C in `hs2-motor` only stops the client, and stopping the daemon only cancels commands it has not sent yet.
 >
 > Make sure the screen has free travel over its whole range before you calibrate or move it.
+
+### Plan a movement
+
+The **Motion** tab appears when the connected daemon detects exactly one OLED Curve motor controller. The controller is separate from the display, so the tab also works in desktop mode. Disconnecting hides the tab, disables shortcuts and leaves an open draft available to edit and save.
+
+1. Open **Motion** and choose **New preset**. A single point saves a pose. For a path, use **Add point** to append a copy of the selected point, or **Capture position** to append the daemon's last tracked pose. Select a row to adjust its tilt, lift and hold time. The arrows change the order.
+2. Choose **Preview**. Editing, saving and previewing send no movement commands. Preview uses the tracked starting pose when available and the calibration pose otherwise. The drawing and timing are estimates. They cannot check clearance. Tilt direction depends on your mounting angle.
+3. Name the path and choose **Save preset**. The app keeps presets and key bindings in local desktop storage, separate from daemon configuration. **Save a copy** gives the copy a new identity and clears the shortcut.
+4. Check the tracked position against the physical screen and clear the entire travel path. If you cannot verify the position, calibrate first. **Move here** goes to the selected point without a hold. **Run once** uses the current editor values, including unsaved changes. Both require confirmation.
+
+A path has 1–16 points. Each point targets both axes together and holds for 0–30 seconds after both should have settled. A run never loops or queues behind another move. The daemon owns the run, so closing the app leaves it running. **Cancel remaining** ends a hold or skips future points. Once either axis has started, the daemon finishes the current point. Wait until the busy indication clears.
+
+### Bind a preset
+
+Select a **Ctrl + Alt + digit** shortcut, save the preset, then choose **Enable shortcuts**. Check clearance for every listed preset. With the main window focused, press the assigned combination outside a text field. A shortcut plays the saved path without another confirmation. **Disable shortcuts** is available in the header.
+
+For a global shortcut, use **Copy desktop command** on the saved preset. Bind the copied `lianli-gui --screen-preset <id>` command in your desktop settings. The app must already be running with shortcuts enabled. Launching a new app session never moves the screen. Renaming a preset preserves its ID. Deleting it or clearing its binding disables that command. The planner leaves desktop shortcut settings unchanged.
+
+Shortcuts start disabled. Editing a preset or changing daemon connections disables them again. A compatible GUI and daemon, a single controller and a known position are required for playback. The GUI can use the selected user or system service. Check the starting pose again after changing services.
 
 ### Calibrate
 
@@ -373,24 +392,26 @@ The daemon reads newline-delimited JSON on its socket: `$XDG_RUNTIME_DIR/lianli-
 
 | Method | Params | Reply data |
 |---|---|---|
-| `GetScreenPosition` | `{}` | `device_id`, `calibrated`, `moving`, `angle`, `height`, `tilt_steps`, `height_steps`, `angle_max`, `last_error` |
+| `GetScreenPosition` | `{}` | `device_id`, `calibrated`, `moving`, `angle`, `height`, `tilt_steps`, `height_steps`, `angle_max`, `last_error`, `last_error_ui`, `supports_sequences`, `sequence` |
 | `SetScreenPosition` | `{"angle": 30, "height": 60}`; either can be left out | `accepted`, `device_id`, and the clamped target `angle` and `height` |
 | `CalibrateScreenPosition` | `{}` | `accepted`, `device_id` |
+| `RunScreenSequence` | `device_id`, `expected_tilt_steps`, `expected_height_steps` from the confirmed idle position, and `steps` such as `[{"angle":15,"height":55,"hold_ms":500}]` | `accepted`, `run_id` |
+| `CancelScreenSequence` | `device_id` and the active `run_id` | `accepted` |
 
-While a job runs, `moving` is true. Ignore the position fields until it is false: during the move itself, `calibrated` is false and they are `null`.
+While a job runs, `moving` stays true, including holds. Ignore the position fields until it is false. An active `sequence` reports `run_id`, one-based `step`, `total`, `phase` (`moving` or `holding`) and `cancel_requested`. Otherwise it is null. The daemon rejects out-of-range steps and runs whose confirmed starting coordinates have changed.
 
-The two write methods must be wrapped in `Guarded`. Build the guard from `GetDaemonInfo`: its `version` becomes `client_version`, and `protocol_version` and `instance_id` are copied unchanged.
+Wrap all write methods in `Guarded`. Build the guard from `GetDaemonInfo` using its `version` for `client_version` and copying `protocol_version` and `instance_id` unchanged.
 
 ```json
 {"method":"Guarded","params":{"guard":{"client_version":"<version>","protocol_version":1,"instance_id":"<instance_id>"},"request":{"method":"SetScreenPosition","params":{"angle":30}}}}
 ```
 
-Both write methods return as soon as the job has started, and fail with "The screen is already moving" while another job runs. Poll `GetScreenPosition` until `moving` is false: the daemon then expects the screen to have stopped. If `last_error` is set at that point, the job failed. Every method also takes an optional `device_id`. Because all units share one position file, use the motors with only one OLED Curve connected. `tools/hs2-motor/hs2-motor` is a complete example client.
+Move and calibration requests return when the daemon accepts the job. While it runs, starting another job fails with "The screen is already moving". Poll `GetScreenPosition` until `moving` is false. If `last_error` is set at that point, the job failed. The original three methods accept an optional `device_id`. The two sequence methods require one. All motor operations require a single connected controller because the daemon keeps one position file. Replacing the controller while the daemon is running invalidates the tracked position. After a restart, the first controller can inherit the previous position. Recalibrate if it changed while the daemon was stopped.
 
 ### Limitations
 
 - `hs2-motor` connects only to the user service's socket, so it cannot control the screen while the system service runs.
-- With more than one OLED Curve connected, `hs2-motor` fails with "No single HydroShift II OLED Curve LED device is connected". Do not work around this with `device_id`: the daemon keeps one position file for all units, so a move on one unit would be calculated from the other unit's position.
+- With more than one OLED Curve connected, `hs2-motor` fails with "No single HydroShift II OLED Curve LED device is connected".
 - If a travel estimate is too short, `hs2-motor` returns while the screen is still moving. A command sent before the motor stops is then resent until the motor accepts it.
 - There is no stop command. StopMotor exists in the driver, but nothing sends it.
 
