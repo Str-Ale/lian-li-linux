@@ -115,6 +115,7 @@ impl FrameSource for Theme3dSource {
             self.asset.video_path().to_path_buf(),
             true,
             self.asset.fps(),
+            self.asset.hide_ranges(),
             self.asset.lighting.clone(),
         )?;
         self.started = true;

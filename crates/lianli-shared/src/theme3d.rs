@@ -1,7 +1,7 @@
 use crate::config::LcdConfig;
 use crate::media::{MediaType, SensorSourceConfig};
 use crate::sensors::SensorCategory;
-use anyhow::{bail, Context, Result};
+use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -213,6 +213,14 @@ fn is_bare_file_name(name: &str) -> bool {
 }
 
 fn validate_manifest(manifest: &Theme3dManifest) -> Result<()> {
+    ensure!(
+        manifest.hide_ranges.len() <= 4,
+        "Too many hidden frame ranges"
+    );
+    ensure!(
+        manifest.hide_ranges.iter().all(|[start, end]| start <= end),
+        "Invalid hidden frame range"
+    );
     for (field, value) in [
         ("video", &manifest.video),
         ("video_mp4", &manifest.video_mp4),
@@ -400,6 +408,18 @@ mod tests {
             &MANIFEST.replace("\"version\":1", "\"version\":2"),
         );
         assert!(load_manifest(&bad.path().join("theme.json")).is_err());
+    }
+
+    #[test]
+    fn manifest_checks_hidden_frame_ranges() {
+        for (ranges, valid) in [
+            ("[0,0],[2,2],[3,4],[5,6]", true),
+            ("[1,2],[3,4],[5,6],[7,8],[9,10]", false),
+            ("[2,1]", false),
+        ] {
+            let dir = tempdir_with("theme.json", &MANIFEST.replace("[150,308]", ranges));
+            assert_eq!(load_manifest(&dir.path().join("theme.json")).is_ok(), valid);
+        }
     }
 
     #[test]

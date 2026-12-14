@@ -607,6 +607,7 @@ pub(super) enum LcdThreadMsg {
         looping: bool,
         fps: f32,
         stop: Arc<AtomicBool>,
+        hide_ranges: Vec<[u32; 2]>,
         lighting: Option<Arc<lianli_media::theme_lighting::ThemeLighting>>,
     },
     StreamH264Reader(LiveH264Output, f32, Arc<AtomicBool>),
@@ -850,6 +851,7 @@ impl ThreadedWinUsbSender {
                         looping,
                         fps,
                         stop,
+                        hide_ranges,
                         lighting,
                     } => {
                         if stop.load(Ordering::Acquire) || closing_clone.load(Ordering::Acquire) {
@@ -861,12 +863,23 @@ impl ThreadedWinUsbSender {
                         device.observe_h264_transfer(observer);
                         let follower = lighting
                             .map(|lighting| theme_output.follow(index, lighting, stop.clone()));
-                        let result =
-                            device.stream_h264_observed(&path, looping, &stop, fps, &mut |event| {
-                                if let Some(follower) = &follower {
-                                    follower.progress(event);
-                                }
-                            });
+                        let mut progress = |event| {
+                            if let Some(follower) = &follower {
+                                follower.progress(event);
+                            }
+                        };
+                        let result = if hide_ranges.is_empty() {
+                            device.stream_h264_observed(&path, looping, &stop, fps, &mut progress)
+                        } else {
+                            device.stream_curve_theme(
+                                &path,
+                                looping,
+                                &stop,
+                                fps,
+                                &mut progress,
+                                &hide_ranges,
+                            )
+                        };
                         drop(follower);
                         if let Err(e) = result {
                             worker_control.failed(
@@ -971,7 +984,7 @@ impl ThreadedWinUsbSender {
         looping: bool,
         fps: f32,
     ) -> anyhow::Result<Arc<AtomicBool>> {
-        self.stream_theme(path, looping, fps, None)
+        self.stream_theme(path, looping, fps, &[], None)
     }
 
     pub(super) fn stream_theme(
@@ -979,6 +992,7 @@ impl ThreadedWinUsbSender {
         path: PathBuf,
         looping: bool,
         fps: f32,
+        hide_ranges: &[[u32; 2]],
         lighting: Option<Arc<lianli_media::theme_lighting::ThemeLighting>>,
     ) -> anyhow::Result<Arc<AtomicBool>> {
         self.stream_control.submit(None, |stop| {
@@ -988,6 +1002,7 @@ impl ThreadedWinUsbSender {
                     looping,
                     fps,
                     stop,
+                    hide_ranges: hide_ranges.to_vec(),
                     lighting,
                 })
                 .map_err(|e| anyhow::anyhow!("LCD file stream was not accepted: {e}"))
@@ -3259,7 +3274,7 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::sync_channel(3);
         let sender = ThreadedWinUsbSender {
             shares_cooling: false,
-            hs2_oled_curve: false,
+            hs2_oled_curve: true,
             transport: None,
             tx,
             stream_control: Arc::new(StreamControl::default()),
@@ -3268,29 +3283,39 @@ mod tests {
             closing: Arc::new(AtomicBool::new(false)),
             thread: None,
         };
-        sender.stream_h264("old".into(), true, 20.0).unwrap();
+        sender
+            .stream_theme("old".into(), true, 20.0, &[[10, 20]], None)
+            .unwrap();
         sender.stream_control.cancel();
         sender.set_brightness(37).unwrap();
         sender.stream_h264("new".into(), true, 20.0).unwrap();
         let LcdThreadMsg::StreamH264 {
-            path, stop: old, ..
+            path,
+            stop: old,
+            hide_ranges,
+            ..
         } = rx.try_recv().unwrap()
         else {
             panic!("expected old stream")
         };
         assert_eq!(path, PathBuf::from("old"));
+        assert_eq!(hide_ranges, [[10, 20]]);
         assert!(old.load(Ordering::Acquire));
         assert!(matches!(
             rx.try_recv().unwrap(),
             LcdThreadMsg::SetBrightness(37)
         ));
         let LcdThreadMsg::StreamH264 {
-            path, stop: new, ..
+            path,
+            stop: new,
+            hide_ranges,
+            ..
         } = rx.try_recv().unwrap()
         else {
             panic!("expected replacement stream")
         };
         assert_eq!(path, PathBuf::from("new"));
+        assert!(hide_ranges.is_empty());
         assert!(!new.load(Ordering::Acquire));
         assert!(sender.stream_control.restart(&old).is_none());
         assert!(!new.load(Ordering::Acquire));

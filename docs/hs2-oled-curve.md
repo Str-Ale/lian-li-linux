@@ -20,7 +20,7 @@ Upstream already supports this AIO's LCD, RGB and pump. Theme playback shares LC
 
 | Feature | What it does | Hardware check | Provisional |
 |---|---|---|---|
-| 3D themes | Imports L-Connect 3D themes and plays them with live sensor values | Earlier build, one unit: 3D9tech showing CPU load looked correct | Number formatting, choice of 3- or 4-digit sprites, 4-digit spacing, HideShowFrames (`0x68`) layout |
+| 3D themes | Imports L-Connect 3D themes and plays them with live sensor values | On one Curve, a numbered test animation and its overlay matched through repeated loops at 25 and 15 fps. Switching to a theme without ranges restored continuous visibility. | Number formatting, choice of 3- or 4-digit sprites, 4-digit spacing, exact frame endpoints |
 | [Sundiver and Sundiver Cinema](#sundiver) | A 100-second flight with or without live readings | Offline checks only | Playback, gauge placement and the loop on the panel |
 | [Scarlet Oath and Cinema](#scarlet-oath) | A 50-second animated loop with or without gauges | Cinema ran on one OLED Curve | Gauge placement and live readings |
 | [Theme lighting](#theme-lighting) | Drives selected wired lights from a theme's color cues | Scarlet Oath Cinema with the OLED ring and two banks of three wired SL-Infinity fans | Display latency, LED orientation, recovery and Sundiver timing |
@@ -280,7 +280,7 @@ The template then uses that theme's `video.mp4` as an ordinary video background 
 ### Known limitations
 
 - The first values appear 1-2 s after the video starts.
-- The importer retains overlay hide ranges as metadata. The driver leaves them inactive pending verification of the USB protocol.
+- Themes can hide readings for up to four parts of a loop. At a lower **Max FPS Limit**, the daemon converts those frame ranges to the prepared video's frame rate.
 - If the stream fails, **Installation Health** shows the error. Fix the cause, then use **Retry failed media** there.
 - A failure can also leave wrong or blank numbers, or a stalled or black LCD until the daemon restarts (`systemctl --user restart lianli-daemon`, or `sudo systemctl restart lianli-daemon-system` for the system service).
 - Themes always play in the panel's native orientation. A screen mounted the other way round cannot rotate them.
@@ -517,7 +517,7 @@ Replies echo the command in byte 0.
 | GetH264Block | `11` | None. Reply bytes 8-11 (u32 BE) set the chunk size, up to 1 MiB. The driver uses 202,752 bytes when the reply is zero, too large or truncated. |
 | FrameRate | `0F` | fps, one byte |
 | PushPng | `66` | PNG length, u32 big-endian; the PNG follows |
-| HideShowFrames | `68` | 32 zero bytes |
+| HideShowFrames | `68` | Four pairs of frame numbers (start, end), each number a big-endian u32. Unused pairs contain zeros. |
 | StartPlay | `79` | Chunk length (u32 BE), is_last, play_count (1 on this screen), play_tick (u32 BE: the low 32 bits of .NET ticks at stream start); the H.264 chunk follows |
 | QueryBlock | `7A` | None. Byte 8 of the reply is the decoder buffer level. |
 | StopPlay | `7B` | None |
@@ -538,7 +538,7 @@ The HS2 follows the upstream initialization sequence.
 
 A failed HideShowFrames write is retried once. A second failure stops initialization. Each stream starts with StopPlay and FrameRate.
 
-- **Video.** The decrypted file is sent untouched in StartPlay chunks and re-sent from the start on every loop.
+- **Video.** The daemon sends the original file at native FPS or a rate-converted copy at a lower cap. It rewinds the file on every loop. For Curve themes with active hide ranges it marks the final chunk of each pass, keeping the same play tick.
 - **Buffer.** After each chunk, the daemon reads the buffer level from the chunk's reply or, failing that, sends QueryBlock. Above level 3 it polls QueryBlock every 50 ms until the level is 2 or lower, for at most 600 polls or 30 s.
 - **Overlay.** About once a second, L-Connect sends FrameRate 25 and then PushPng with a full 1080x2288 transparent PNG that carries only the values. It does this even at buffer level 3-4. In the fork:
   - the `lcd-3d-overlay` worker thread renders a new PNG only when the values change, and offers the latest PNG every second;
@@ -556,7 +556,9 @@ A failed HideShowFrames write is retried once. A second failure stops initializa
   7a c8 78 b8 3b 08 00 00 04   QueryBlock reply: level 4
   ```
 
-- **HideShowFrames.** The template metadata can include nonzero frame ranges. The byte layout on USB still needs confirmation, so playback sends the established all-zero payload.
+- **HideShowFrames.** The Curve sender writes the cached X and Y coordinates as consecutive 32-bit values from byte 8. It clears the setting with four zero pairs. The daemon treats frame indices as zero-based with an inclusive end. When reducing FPS it converts the start and the boundary after the last hidden frame with the same nearest-frame rounding as the video filter. It drops intervals that have no surviving frame or would encode as the zero pair. It never wraps out-of-range indices into an earlier scene.
+
+  On one Curve in USB LCD mode, an observer compared a reference disc in a 10-second video with a separate disc drawn by the overlay. Both disappeared together during seconds 2–4 and 6–8 at 25 fps and again at 15 fps. Both stayed visible after switching to a control theme without ranges. This was a visual check. Single-frame accuracy and the behavior of ranges beyond the last frame remain unverified.
 
 ### Theme files
 
@@ -628,7 +630,7 @@ usbmon can truncate large transfers such as video chunks.
 |---|---|---|
 | Number formatting, switch from KB/s to MB/s | `format_value` in `crates/lianli-media/src/theme3d.rs` | A theme set to show UPSPEED, while uploading across 1 MB/s |
 | Choice of 3- or 4-digit set, 4-digit spacing | `digit_set_for`, `DIGIT_OVERLAP` | A value with four digits, such as a fan speed above 1000 RPM |
-| HideShowFrames layout | `hide_show_frames_none_header_winusb` in `crates/lianli-devices/src/crypto.rs` | The `68` parameters when switching to a theme with nonzero ranges |
+| HideShowFrames timing | `hide_show_frames_header_winusb` in `crates/lianli-devices/src/crypto.rs` | Compare the first and last hidden frame with a numbered source at native and reduced FPS over three loops. Check that the next theme starts with its readings visible. |
 | Motor travel rates | `MOVE_STEPS_PER_SECOND`, `CALIBRATE_STEPS_PER_SECOND` in `crates/lianli-devices/src/winusb/hs2_oled_led/motor.rs` | L-Connect resending a tilt command while the tilt motor is busy |
 
 Do not publish raw captures: they contain Lian Li's content.

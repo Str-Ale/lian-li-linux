@@ -167,6 +167,20 @@ impl WinUsbLcdDevice {
         self.0.stream_h264(path, looping, stop, fps, progress)
     }
 
+    pub fn stream_curve_theme(
+        &mut self,
+        path: &std::path::Path,
+        looping: bool,
+        stop: &std::sync::atomic::AtomicBool,
+        fps: f32,
+        progress: &mut dyn FnMut(H264FileEvent),
+        hide_ranges: &[[u32; 2]],
+    ) -> Result<()> {
+        self.shared_transport().ensure_storage_ready()?;
+        self.0
+            .stream_curve_theme(path, looping, stop, fps, progress, hide_ranges)
+    }
+
     pub fn observe_h264_transfer(
         &mut self,
         transferred: std::sync::Arc<std::sync::atomic::AtomicBool>,
