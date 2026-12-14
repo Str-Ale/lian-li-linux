@@ -965,7 +965,12 @@ impl ThreadedWinUsbSender {
         self.hs2_oled_curve
     }
 
-    pub(super) fn stream_h264(&self, path: PathBuf, looping: bool, fps: f32) -> anyhow::Result<()> {
+    pub(super) fn stream_h264(
+        &self,
+        path: PathBuf,
+        looping: bool,
+        fps: f32,
+    ) -> anyhow::Result<Arc<AtomicBool>> {
         self.stream_theme(path, looping, fps, None)
     }
 
@@ -975,7 +980,7 @@ impl ThreadedWinUsbSender {
         looping: bool,
         fps: f32,
         lighting: Option<Arc<lianli_media::theme_lighting::ThemeLighting>>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Arc<AtomicBool>> {
         self.stream_control.submit(None, |stop| {
             self.tx
                 .try_send(LcdThreadMsg::StreamH264 {
@@ -986,8 +991,7 @@ impl ThreadedWinUsbSender {
                     lighting,
                 })
                 .map_err(|e| anyhow::anyhow!("LCD file stream was not accepted: {e}"))
-        })?;
-        Ok(())
+        })
     }
 
     fn stream_h264_reader(&self, stdout: LiveH264Output, fps: f32) -> anyhow::Result<()> {
@@ -1875,6 +1879,7 @@ impl ActiveTarget {
             },
             encoder: match &self.playback_asset.kind {
                 MediaAssetKind::H264Stream { encoder, .. } => encoder.clone(),
+                MediaAssetKind::Theme3d { asset } => asset.encoder_status(),
                 _ => self.media.encoder_status(),
             },
         }
@@ -3194,8 +3199,7 @@ mod tests {
             closing: Arc::new(AtomicBool::new(false)),
             thread: None,
         };
-        sender.stream_h264("current".into(), true, 20.0).unwrap();
-        let current = sender.stream_control.current.lock().clone();
+        let current = sender.stream_h264("current".into(), true, 20.0).unwrap();
         let observer = sender.stream_control.transfer_observer(&current).unwrap();
         observer.store(true, Ordering::Release);
         sender

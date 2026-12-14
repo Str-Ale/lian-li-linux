@@ -32,7 +32,7 @@ Upstream already supports this AIO's LCD, RGB and pump. Theme playback shares LC
 For all three features:
 
 - Do not drive the device from L-Connect 3 (for example in a VM with USB passthrough) and from this daemon at the same time.
-- Device state, such as brightness and the screen's position, survives daemon restarts.
+- Hardware state can survive a daemon restart. The screen estimate is reused only for a verified handoff on the same USB connection.
 - Theme lighting can change selected LEDs. Themes and rotation leave the screen motors alone. Read the [motor warning](#screen-motors) before moving the panel.
 
 ## Installing the fork
@@ -68,7 +68,7 @@ Both scripts run with `/usr/bin/python3`. `hs2-motor` needs no extra modules. `h
 
 ## 3D themes
 
-L-Connect 3 offers "3D themes" for the OLED Curve: H.264 videos with sprites that show live sensor values. The daemon loops the unmodified video on the panel. About once a second it pushes a transparent overlay with the current values, as L-Connect does.
+L-Connect 3 offers 3D themes for the OLED Curve. The daemon loops H.264 video on the panel and sends live readings as a transparent overlay about once a second. When the global **Max FPS Limit** is below the native rate, it prepares a capped copy at the original animation speed. This takes extra time and temporary space. At the native rate it streams the original file.
 
 The [gallery](https://lianlinux.ezpztool.ch/) offers five original themes. [Scarlet Oath](#scarlet-oath) and [Sundiver](#sundiver) each include a Cinema edition. [Counterflow](#counterflow) has its own download. All five work independently of L-Connect 3 files. The fork ships none of Lian Li's videos, sprites or templates. You can [import those separately](#import-the-themes) from your own installation.
 
@@ -227,8 +227,8 @@ If the card shows "No 3D themes found in" and a folder instead of a grid, the da
 
 The card can also show these messages:
 
-- "3D themes need H.264 streaming. Turn on "Use H.264" for this screen on the Devices page." appears when H.264 is off for the screen. The LCD then fails with the same advice on **Installation Health**.
-- "`<id>` is not in the 3D theme library. Import it again or choose another theme." appears when the entry names a theme that the library lacks while the library holds other themes. With an empty library, the card shows the empty state instead. **Installation Health** shows "3D theme '`<id>`' is not in the theme library `<folder>`. Import it with: hs2-3d-import --source `<L-Connect hydroshift-ii-oled-curve folder>` --dest `<folder>`". The folder after `--dest` is shell-quoted when it needs to be. For the system service, import into your user folder and copy the library, as [With the system service](#with-the-system-service) explains.
+- Turning **Use H.264** off stops the native stream. The daemon tries the MP4 as ordinary video frames without readings or synchronized lighting. The usual frame and memory limits apply. Turn H.264 back on to resume the selected theme.
+- The card warns when the selected theme is missing, including when the library is empty. If the source library is missing after a transfer, the managed MP4 can play without overlays. Restore the library and use **Retry failed media** to recover the theme. For system mode, see [With the system service](#with-the-system-service).
 - Under **Orientation**, "3D themes play in the orientation L-Connect 3 made them for." replaces the picker.
 
 Choosing another theme resets all value settings. Clicking the selected theme again keeps them.
@@ -280,7 +280,7 @@ The template then uses that theme's `video.mp4` as an ordinary video background 
 ### Known limitations
 
 - The first values appear 1-2 s after the video starts.
-- At a theme switch, the old video can briefly show the new theme's numbers.
+- The importer retains overlay hide ranges as metadata. The driver leaves them inactive pending verification of the USB protocol.
 - If the stream fails, **Installation Health** shows the error. Fix the cause, then use **Retry failed media** there.
 - A failure can also leave wrong or blank numbers, or a stalled or black LCD until the daemon restarts (`systemctl --user restart lianli-daemon`, or `sudo systemctl restart lianli-daemon-system` for the system service).
 - Themes always play in the panel's native orientation. A screen mounted the other way round cannot rotate them.
@@ -336,7 +336,7 @@ Shortcuts start disabled. Editing a preset or changing daemon connections disabl
 
 ### Calibrate
 
-Moves are refused until the screen has been calibrated, with "The screen position is unknown: run calibration first". For a relative move, `hs2-motor` refuses before asking the daemon, with "hs2-motor: position unknown, run `hs2-motor calibrate` first". Calibration uses the same sequence as L-Connect 3's calibrate button:
+Clear the full path and calibrate before the first move, after rebooting or reconnecting USB, or whenever tracking is uncertain. A relative move also requires a known starting position. Calibration follows the captured L-Connect 3 sequence.
 
 1. tilt 315 steps toward 0°;
 2. height 1800 steps down;
@@ -381,7 +381,9 @@ Calibrate again whenever `hs2-motor status` does not match the screen.
 
 ### Position file
 
-The daemon stores the position as `{"tilt_steps": ..., "height_steps": ...}` in `hs2-screen-position.json`, next to `config.json`. For the user service, that is `~/.config/lianli/` (or `$XDG_CONFIG_HOME/lianli/`). For the system service, it is `/var/lib/lianli/`. Each service keeps its own position, so calibrate again if the screen was moved while the other service was running.
+The daemon stores a nested step estimate and a connection fingerprint in `hs2-screen-position.json` beside `config.json`. A restart can reuse an estimate saved by the immediately preceding hardware owner on the same continuous USB connection in the same boot. If Linux cannot verify that connection, the estimate lasts only for the current daemon session. If the daemon cannot record its ownership, motor commands stay disabled while cooling continues.
+
+Older position files are unbound and require fresh calibration. An older daemon cannot load the new format. Switching services or configuration roots can invalidate the estimate. Never restore this file from a backup.
 
 - A missing file, or one with a tilt above 270 or a height above 1771 steps, means the position is unknown. Deleting the file forces a new calibration.
 - The file is deleted before a move's first command, and written once the move's estimated end has passed. Calibration writes tilt 0 and height 980.
@@ -515,14 +517,14 @@ Replies echo the command in byte 0.
 | GetH264Block | `11` | None. Reply bytes 8-11 (u32 BE) set the chunk size, up to 1 MiB. The driver uses 202,752 bytes when the reply is zero, too large or truncated. |
 | FrameRate | `0F` | fps, one byte |
 | PushPng | `66` | PNG length, u32 big-endian; the PNG follows |
-| HideShowFrames | `68` | 32 bytes, layout provisional |
+| HideShowFrames | `68` | 32 zero bytes |
 | StartPlay | `79` | Chunk length (u32 BE), is_last, play_count (1 on this screen), play_tick (u32 BE: the low 32 bits of .NET ticks at stream start); the H.264 chunk follows |
 | QueryBlock | `7A` | None. Byte 8 of the reply is the decoder buffer level. |
 | StopPlay | `7B` | None |
 
 ### 3D theme playback
 
-The HS2 init is upstream's sequence. The fork only changes the HideShowFrames value it sends. In order:
+The HS2 follows the upstream initialization sequence.
 
 1. GetVer (`0A`)
 2. WarnSwitch (`2E`) off
@@ -534,7 +536,7 @@ The HS2 init is upstream's sequence. The fork only changes the HideShowFrames va
 8. a black PushJpg (`65`)
 9. GetH264Block
 
-Init runs again when the wanted HideShowFrames value differs from the last one sent, as at an L-Connect theme switch. Each stream then starts with StopPlay and FrameRate.
+A failed HideShowFrames write is retried once. A second failure stops initialization. Each stream starts with StopPlay and FrameRate.
 
 - **Video.** The decrypted file is sent untouched in StartPlay chunks and re-sent from the start on every loop.
 - **Buffer.** After each chunk, the daemon reads the buffer level from the chunk's reply or, failing that, sends QueryBlock. Above level 3 it polls QueryBlock every 50 ms until the level is 2 or lower, for at most 600 polls or 30 s.
@@ -554,11 +556,7 @@ Init runs again when the wanted HideShowFrames value differs from the last one s
   7a c8 78 b8 3b 08 00 00 04   QueryBlock reply: level 4
   ```
 
-- **HideShowFrames (provisional).** 3Dflower's `.cache` lists two `HideFrames` ranges, 150-308 and 455-569. The fork reads them as (start, end) frame ranges in which the overlay is hidden; that reading is unconfirmed. It encodes up to four pairs as big-endian u32 and fills the rest with zeros. All zeros means no hidden frames. A 3D theme sends its own ranges, and every other stream sends zeros. For 3Dflower:
-
-  ```text
-  00 00 00 96 00 00 01 34 00 00 01 c7 00 00 02 39 + 16 zero bytes
-  ```
+- **HideShowFrames.** The template metadata can include nonzero frame ranges. The byte layout on USB still needs confirmation, so playback sends the established all-zero payload.
 
 ### Theme files
 
@@ -630,8 +628,8 @@ usbmon can truncate large transfers such as video chunks.
 |---|---|---|
 | Number formatting, switch from KB/s to MB/s | `format_value` in `crates/lianli-media/src/theme3d.rs` | A theme set to show UPSPEED, while uploading across 1 MB/s |
 | Choice of 3- or 4-digit set, 4-digit spacing | `digit_set_for`, `DIGIT_OVERLAP` | A value with four digits, such as a fan speed above 1000 RPM |
-| HideShowFrames layout | `hide_frames_params` in `crates/lianli-devices/src/winusb/lcd/overlay.rs` | The `68` parameters when switching to 3Dflower |
-| Motor travel rates | `MOVE_STEPS_PER_SECOND`, `CALIBRATE_STEPS_PER_SECOND` in `crates/lianli-daemon/src/ipc/screen_motor.rs` | L-Connect resending a tilt command while the tilt motor is busy |
+| HideShowFrames layout | `hide_show_frames_none_header_winusb` in `crates/lianli-devices/src/crypto.rs` | The `68` parameters when switching to a theme with nonzero ranges |
+| Motor travel rates | `MOVE_STEPS_PER_SECOND`, `CALIBRATE_STEPS_PER_SECOND` in `crates/lianli-devices/src/winusb/hs2_oled_led/motor.rs` | L-Connect resending a tilt command while the tilt motor is busy |
 
 Do not publish raw captures: they contain Lian Li's content.
 

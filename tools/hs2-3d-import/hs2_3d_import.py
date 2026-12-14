@@ -269,6 +269,8 @@ def simplify(v, stack=()):
             items = v["_items"] or []
             return [simplify(x, stack) for x in items[:v.get("_size", len(items))]]
         if c == "System.Drawing.Color":
+            if v.get("state", 2) != 2:
+                return {"$unsupportedColor": True}
             return {"argb": (v.get("value") or 0) & 0xFFFFFFFF}
         d = {"$type": c.split(",")[0]}
         for k, x in v.items():
@@ -355,6 +357,8 @@ def sprite_size(cache, table, key):
 
 
 def rgb(color):
+    if color and color.get("$unsupportedColor"):
+        raise ValueError("Bar gradients require explicit ARGB colors")
     argb = (color or {}).get("argb", 0)
     return [(argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF]
 
@@ -400,7 +404,7 @@ def module_slot(module, cache):
 
 
 def run_ffmpeg(*args):
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *args], check=True)
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", *args], check=True, timeout=180)
 
 
 def import_theme(template_path, source_dir, dest_dir):

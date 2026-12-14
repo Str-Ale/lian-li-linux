@@ -10,7 +10,7 @@ import pytest
 from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).parent))
-from hs2_3d_import import main, rot_centre, rot_rect  # noqa: E402
+from hs2_3d_import import Obj, main, rgb, rot_centre, rot_rect, simplify  # noqa: E402
 
 LCONNECT = os.environ.get("HS2_LCONNECT_DIR", "")
 
@@ -43,6 +43,16 @@ def imported(library, *theme_ids):
     for theme_id in theme_ids:
         assert (library / theme_id / "theme.json").is_file(), f"{theme_id} was not imported"
     return [library / theme_id for theme_id in theme_ids]
+
+
+def test_only_rendered_gradients_require_explicit_colors():
+    color = Obj("System.Drawing.Color")
+    color.update(state=1, knownColor=141, value=0)
+    named = simplify(color)
+    with pytest.raises(ValueError, match="ARGB"):
+        rgb(named)
+    color.update(state=2, knownColor=0, value=0xFF123456)
+    assert rgb(simplify(color)) == [18, 52, 86]
 
 
 def test_rotation_helpers():

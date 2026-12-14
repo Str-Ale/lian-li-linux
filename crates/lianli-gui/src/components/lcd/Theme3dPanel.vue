@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
+import { computed, ref, watch } from "vue";
+import { useDaemonStore } from "@/stores/daemon";
 import type { LcdConfig, SensorCategory, Theme3dSlotConfig, Theme3dSummary } from "@/types";
 import { useTranslate } from "@/i18n";
 import { useConfigStore } from "@/stores/config";
@@ -18,20 +19,26 @@ const t = useTranslate();
 const config = useConfigStore();
 const lcd = useLcdStore();
 const store = useTheme3dStore();
+const daemon = useDaemonStore();
 
 const selectedTheme = computed(() => props.entry.theme3d?.theme || null);
 const summary = computed(() => store.themes.find((theme) => theme.id === selectedTheme.value) ?? null);
 
 // Categories the daemon finds a sensor for on this machine; null until it answers.
 const foundCategories = ref<Set<SensorCategory> | null>(null);
-onMounted(async () => {
+watch([() => daemon.connected, () => daemon.info?.instance_id, () => daemon.socketPath], async (_, __, onCleanup) => {
+  foundCategories.value = null;
+  if (!daemon.connected) return;
+  let current = true;
+  onCleanup(() => { current = false; });
   try {
     const sources = await lcd.suggestSensorSources(AUTOMATIC_CATEGORIES);
+    if (!current) return;
     foundCategories.value = new Set(AUTOMATIC_CATEGORIES.filter((_, index) => sources[index]));
   } catch {
     // Without an answer the metric table decides.
   }
-});
+}, { immediate: true });
 
 function hasAutomaticSensor(metric: string): boolean {
   const category = metricCategory(metric);
@@ -141,7 +148,7 @@ function onBarMax(index: number, value: number | null) {
       :settings="entry.theme3d"
       :available="!!summary?.has_lighting"
     />
-    <n-alert v-if="selectedTheme && !summary && store.themes.length" type="warning">
+    <n-alert v-if="selectedTheme && !summary && store.loaded && !store.loading && !store.error" type="warning">
       {{ t("lcd.theme3d.missingTheme", { theme: selectedTheme }) }}
     </n-alert>
     <div v-if="summary" class="slots">
