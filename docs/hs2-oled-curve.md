@@ -11,7 +11,7 @@ Upstream already supports this AIO's LCD, RGB and pump. Theme playback shares LC
 > **Note:** These features are experimental.
 >
 > - The protocols were reverse-engineered from USB captures of L-Connect 3, so behavior can differ between firmware revisions.
-> - The code was written and reviewed by an AI coding agent. The fork's owner tested an earlier build on a single unit; [Status](#status) shows what was checked.
+> - AI coding agents helped write and review the code. The fork's maintainer tested selected features on a single unit. [Status](#status) shows what was checked.
 > - A later build loaded a pre-release configuration and ran Scarlet Oath Cinema with theme lighting. Physical checks are still pending for motor position tracking, helper exit status, managed copies, sensor and overlay recovery, the editor and the newer Hyprland rotation paths. The motor commands, step counts and calibration sequence are unchanged from the tested build.
 >
 > Read the [disclaimer](../DISCLAIMER.md) first. Neither sgtaziz nor Lian Li endorses this fork, so [report problems](#reporting-problems) with these features to the fork, not upstream.
@@ -37,23 +37,26 @@ For all three features:
 
 ## Installing the fork
 
-The packages listed in the README install upstream code without these features. Build the fork before you remove the upstream package, so that the upstream daemon keeps controlling fans and pump during the build. The steps follow [Building and installing from source](building-from-source.md):
+**Arch Linux** users can [install the fork as a package](arch-linux.md). It includes both Curve tools in `/usr/bin`. Skip the manual steps below. Both AUR packages build upstream. If you previously installed the fork by hand, [check for old overrides](arch-linux.md#switch-from-an-existing-installation) before switching.
 
-1. Run that guide's steps 1-3: clone, install the dependencies and build. In step 1, clone this fork instead of `sgtaziz/lian-li-linux`:
+### Manual installation
 
-   ```bash
-   git clone --recurse-submodules https://github.com/Str-Ale/lian-li-linux.git && cd lian-li-linux
-   ```
+These steps are for native installations on writable systems. On immutable hosts, prefer the [upstream Distrobox setup](distrobox.md). Its packaged app lacks the experimental features.
 
-2. Remove the upstream package, so that a package update cannot replace the fork's binaries. Removing it can stop the running daemon; Fedora's package, for example, stops and disables the system service. Until the fork's daemon runs, wired fans and pumps keep the last speed they were set to, wireless fans can fall back to their hardware default speed, and the [cooling fail-safe](../README.md#cooling-safety) does not run, so go on with the next steps right away.
-3. Run that guide's steps 4-6: udev rules, binaries and service units, desktop entry.
-4. Restart the service you used before, even if the removal stopped it, so that it runs the fork's binary. For the user service, run `systemctl --user restart lianli-daemon`. For the system service, run `sudo systemctl enable lianli-daemon-system`, because Fedora's package disables it on removal, and then `sudo systemctl restart lianli-daemon-system`. If no service was set up before, enable one as that guide's step 5 says. For desktop mode, also restart the session helper with `systemctl --user restart lianli-session`. If the GUI is open or in the tray, quit it and open it again.
-5. Install the two helper tools from the repository root. They are not part of the Cargo build:
+1. If you already use Lian Li Linux, note the service mode and configuration path in **Settings**. Save your edits, back up the configuration directory and media, then quit the GUI, including the tray icon. Keep the daemon running throughout the build.
+2. Follow steps 1–3 in [Building from source](building-from-source.md) to clone the fork and build it. For an update, first bring your fork checkout up to date and refresh its submodules.
+3. Only after a successful build, remove any upstream package that owns the files you are about to install. Otherwise an upgrade can overwrite them. Removal can stop the running daemon and disable its service. While it is stopped, the [cooling fallback](../README.md#cooling-safety) is unavailable. Keep the machine idle and proceed immediately.
+4. Follow steps 4–5 in [Building from source](building-from-source.md) to install USB rules, binaries and service files. On an upgrade, restart only the previous mode. For User, run `systemctl --user restart lianli-daemon`. For System, run `sudo systemctl restart lianli-daemon-system`. If removal disabled the service, re-enable that same mode. In either case, run `systemctl --user restart lianli-session`, reopen `/usr/bin/lianli-gui` and check the fan and pump readings.
+5. Complete step 6 for desktop integration and install the helper tools below. For a fresh installation, follow [First launch](../README.md#first-launch) and verify cooling before setting up themes.
 
-   ```bash
-   sudo install -Dm755 tools/hs2-3d-import/hs2_3d_import.py /usr/local/bin/hs2-3d-import
-   sudo install -Dm755 tools/hs2-motor/hs2-motor /usr/local/bin/hs2-motor
-   ```
+### Curve helper tools
+
+For a manual build only, install both scripts from the repository root.
+
+```bash
+sudo install -Dm755 tools/hs2-3d-import/hs2_3d_import.py /usr/local/bin/hs2-3d-import
+sudo install -Dm755 tools/hs2-motor/hs2-motor /usr/local/bin/hs2-motor
+```
 
 Both scripts run with `/usr/bin/python3`. `hs2-motor` needs no extra modules. `hs2-3d-import` also needs:
 
@@ -70,7 +73,7 @@ Both scripts run with `/usr/bin/python3`. `hs2-motor` needs no extra modules. `h
 
 L-Connect 3 offers 3D themes for the OLED Curve. The daemon loops H.264 video on the panel and sends live readings as a transparent overlay about once a second. When the global **Max FPS Limit** is below the native rate, it prepares a capped copy at the original animation speed. This takes extra time and temporary space. At the native rate it streams the original file.
 
-The [gallery](https://lianlinux.ezpztool.ch/) offers original themes, including the [Inkfall collection](https://github.com/Str-Ale/lian-li-linux/releases/tag/inkfall-1). [Scarlet Oath](#scarlet-oath) and [Sundiver](#sundiver) each include a Cinema edition. [Counterflow](#counterflow) has its own download. These themes work independently of L-Connect 3 files. The fork ships none of Lian Li's videos, sprites or templates. You can [import those separately](#import-the-themes) from your own installation.
+Browse the [gallery](https://lianlinux.ezpztool.ch/) for previews and follow each theme's download link. New packs are on [the gallery's GitHub releases](https://github.com/Str-Ale/lianlinux-gallery/releases). Earlier downloads include the [Inkfall collection](https://github.com/Str-Ale/lian-li-linux/releases/tag/inkfall-1), [Scarlet Oath](#scarlet-oath), [Sundiver](#sundiver) and [Counterflow](#counterflow). Scarlet Oath and Sundiver each include a Cinema edition. These themes work independently of L-Connect 3 files. The fork ships none of Lian Li's videos, sprites or templates. You can [import those separately](#import-the-themes) from your own installation.
 
 The fork's [media terms](../MEDIA-TERMS.md) cover original media releases and gallery previews unless a file or release specifies different terms. Personal use, local changes and noncommercial videos of your setup are welcome. Get permission before rehosting or redistributing the media or using it commercially. The software, installers, editable lighting tracks and Counterflow remain MIT-licensed.
 
@@ -213,8 +216,8 @@ The exit status is 0 when at least one theme was imported. Each theme is built i
 The system service runs as the `lianli` account and reads `/var/lib/lianli/3d-themes`. The LCD card's command names that folder, but your own account cannot write to it. Import into your user folder instead, then copy the library and give it to the `lianli` account:
 
 ```bash
-sudo cp -r ~/.config/lianli/3d-themes /var/lib/lianli/
-sudo chown -R lianli:lianli /var/lib/lianli/3d-themes
+sudo cp -r "${XDG_CONFIG_HOME:-$HOME/.config}/lianli/3d-themes" /var/lib/lianli/ &&
+  sudo chown -R lianli:lianli /var/lib/lianli/3d-themes
 ```
 
 This has not been tested. Repeat both commands after each import. A service switch that copies settings copies a 3D theme entry's video, but not the theme library, so copy the library for the new service as well.
@@ -655,7 +658,7 @@ Open an issue at <https://github.com/Str-Ale/lian-li-linux/issues>, because upst
 
 Include:
 
-- the fork commit (`git rev-parse --short HEAD`), the feature, and whether the LCD was in LCD or desktop mode;
+- the fork revision (`pacman -Q lianli-linux-str-ale-git` on Arch or `git rev-parse --short HEAD` in a source checkout), the feature, and whether the LCD was in LCD or desktop mode;
 - for 3D themes: the theme ID, the importer's output and the **Value** settings;
 - for motors: the command you ran, and `hs2-motor status` before and after;
 - for rotation: the Hyprland version and your monitor rule;

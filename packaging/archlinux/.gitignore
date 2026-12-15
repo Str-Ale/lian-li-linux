@@ -5,3 +5,5 @@ lian-li-linux/
 *.log
 *.tar.gz
 lian-li-linux-*/
+fork/HDiffPatch/
+fork/tinyuz/

@@ -6,18 +6,32 @@
 
 <p align="center">
   Open-source Linux replacement for L-Connect 3.<br>
-  Fan speed control, RGB/LED effects, LCD streaming, and sensor gauges for all Lian Li devices.
+  Fan control, RGB effects, LCD streaming and sensor gauges for supported Lian Li devices.
 </p>
 
+**We recommend [upstream Lian Li Linux](https://github.com/sgtaziz/lian-li-linux) for most users.**
+It already supports the HydroShift II OLED Curve's pump, RGB and LCD. This independent,
+experimental fork adds 3D themes, synchronized lighting, sensor presets, a screen motion
+planner and Hyprland rotation.
+
+## Quick start
+
+| What you want | Where to start |
+| --- | --- |
+| Standard fan, pump, lighting and LCD controls | [Install upstream](https://github.com/sgtaziz/lian-li-linux#installing) · On Arch, `yay -S lianli-linux` |
+| Experimental Curve features on Arch Linux | [Install the fork with makepkg](docs/arch-linux.md) · [Review the PKGBUILD](packaging/archlinux/fork/PKGBUILD) |
+| Experimental Curve features on another distribution | [Build the fork from source](docs/hs2-oled-curve.md#installing-the-fork) |
+| Themes for an existing fork installation | [Browse previews](https://lianlinux.ezpztool.ch/) · [Gallery on GitHub](https://github.com/Str-Ale/lianlinux-gallery) · [Install themes](docs/hs2-oled-curve.md#3d-themes) |
+
 > [!WARNING]
-> This is a fork of [sgtaziz/lian-li-linux](https://github.com/sgtaziz/lian-li-linux) with
-> experimental HydroShift II OLED Curve features: 3D themes, screen motor control and Hyprland
-> desktop-mode rotation. It is not affiliated with Lian Li or the upstream project. The screen
-> motors have no position feedback. Hyprland rotation affects every Lian Li panel in desktop
-> mode, but was only tried on the OLED Curve. Use this fork at your own risk, and read
-> [DISCLAIMER.md](DISCLAIMER.md) and [the OLED Curve guide](docs/hs2-oled-curve.md) first. The
-> packages listed further down install upstream, not this fork. Report problems with these
-> features in [this fork's issues](https://github.com/Str-Ale/lian-li-linux/issues), not upstream.
+> **Already using a custom build on Arch?** An upstream upgrade through `yay -Syu` can overwrite
+> fork files if an AUR package still owns them. Use `lianli-linux-str-ale-git` or
+> [temporarily hold the old package](docs/arch-linux.md#how-to-keep-the-fork).
+> Keep your current daemon running while you build.
+>
+> The screen motors have no position feedback. Hyprland rotation affects every Lian Li panel
+> in desktop mode and was tested only on the Curve. Read the [hardware limits](docs/hs2-oled-curve.md#status)
+> and [disclaimer](DISCLAIMER.md) before trying the fork.
 
 <h2 align="center">Scarlet Oath · OLED themes and synchronized lighting</h2>
 
@@ -59,7 +73,7 @@ unit with two SL-Infinity fan banks. Gallery readings and RGB previews are simul
 
 The interface follows your desktop's accent color and light or dark preference. Screenshots use sample devices.
 
-**Contents:** [What it does](#what-it-does) · [Quick start](#quick-start) ·
+**Contents:** [Quick start](#quick-start) · [What it does](#what-it-does) ·
 [Supported devices](#supported-devices) · [Software RGB effects](#software-rgb-effects) ·
 [Installing](#installing) · [First launch](#first-launch) · [Cooling safety](#cooling-safety) ·
 [Configuration](#configuration) · [Help and diagnostics](#help-and-diagnostics)
@@ -78,15 +92,7 @@ The interface follows your desktop's accent color and light or dark preference. 
 - **Alerts.** Switch every RGB device to an alert color when the CPU or GPU gets too hot,
   and re-apply saved lighting when wireless firmware resets it.
 - **Fits your desktop.** The interface follows your desktop's accent color and light or
-  dark preference, in English or Simplified Chinese.
-
-## Quick start
-
-1. Install the package for your distribution from [Installing](#installing).
-2. Open **Lian Li Linux** and choose **User (at login)** or **System (at boot)**, then
-   **Enable and start**. See [First launch](#first-launch).
-3. Open **Installation Health** and fix anything it flags, then set up fans, lighting
-   and screens. Select **Save** to apply changes.
+  dark preference, in English, Latin American Spanish or Simplified Chinese.
 
 ## Supported Devices
 
@@ -156,7 +162,7 @@ daemon. These optional backends are not required for cooling, RGB or LCD playbac
 See [desktop setup and requirements](docs/desktop-backends.md).
 
 If you have tested a device marked **Not yet**, please
-[report your results](https://github.com/sgtaziz/lian-li-linux/issues) with a diagnostic export.
+[report your results](#help-and-diagnostics) with a diagnostic export.
 
 ## Software RGB effects
 
@@ -166,9 +172,12 @@ Wireless devices and compatible wired receivers loop uploaded animations. Other 
 
 ## Installing
 
-The packages below install upstream Lian Li Linux, without this fork's HydroShift II OLED
-Curve features. To install the fork, follow
-[Installing the fork](docs/hs2-oled-curve.md#installing-the-fork).
+**For the experimental fork**, follow the [Arch Linux guide](docs/arch-linux.md) or
+[manual installation guide](docs/hs2-oled-curve.md#installing-the-fork). The Arch package
+includes the app, services and both Curve tools. Download themes separately from the
+[gallery](https://github.com/Str-Ale/lianlinux-gallery/releases).
+
+**For upstream**, choose your distribution below and follow [First launch](#first-launch).
 
 ### Arch Linux (AUR)
 
@@ -178,7 +187,8 @@ Install the latest release:
 yay -S lianli-linux
 ```
 
-`lianli-linux-git` builds the latest `main` instead, for testing unreleased changes. The two packages conflict, so install only one.
+`lianli-linux-git` builds upstream's development branch. Both AUR packages conflict with
+the fork's `lianli-linux-str-ale-git`. Install only one.
 
 To build the release package without an AUR helper:
 
@@ -204,8 +214,8 @@ sudo dnf install lian-li-linux
 
 ### Debian and Ubuntu
 
-Use the release artifact matching your distribution: Ubuntu 24.04, Ubuntu 26.04
-or Debian 13, amd64. These packages are distribution-specific because their linked
+Use the [upstream release](https://github.com/sgtaziz/lian-li-linux/releases) matching
+Ubuntu 24.04, Ubuntu 26.04 or Debian 13, amd64. These packages are distribution-specific because their linked
 libraries differ. See [download verification and installation](docs/debian-packages.md).
 
 ### NixOS
@@ -231,16 +241,16 @@ changes the host deployment and requires reboots. Prefer Distrobox for normal us
 
 ### From Source
 
-See [build dependencies and installation](docs/building-from-source.md).
-`cargo build --release` builds the daemon, GUI, control helper and session helper,
-including the frontend.
+Choose the [upstream source guide](https://github.com/sgtaziz/lian-li-linux/blob/main/docs/building-from-source.md)
+or the [experimental fork guide](docs/hs2-oled-curve.md#manual-installation).
+Both build the daemon, GUI, control helper and session helper.
 
 ## First launch
 
-Open **Lian Li Linux** after installation. **Installation Health** checks setup
-and links to repair instructions. Fresh native installs leave both daemon services
-stopped: choose **User (at login)** or **System (at boot)** and select **Enable and
-start**. Only one mode can own the hardware.
+On a fresh native install, open **Lian Li Linux**, choose **User (at login)** or
+**System (at boot)** and select **Enable and start**. Only one mode can own the hardware.
+If you just switched packages on Arch, [restart the existing mode](docs/arch-linux.md#restart-the-current-mode).
+Check **Installation Health**, temperatures, pump and fan speeds before putting the machine under load.
 
 Everything else lives in **Settings**:
 
@@ -280,14 +290,17 @@ save to recreate active video streams without restarting the daemon. See
 LCD cards also offer [pixel conditioning](docs/pixel-conditioning.md), with
 cancellation and restoration of the previous display.
 
-The GUI checks GitHub for a newer release at most once a day and links to its release
-notes. Install updates through your package manager. Turn the check off in
-**Settings → About**.
+The GUI checks **upstream releases** at most once a day. You can turn this off in
+**Settings → About**. Upstream users can update through their package manager.
+Fork users should [rebuild the Arch package](docs/arch-linux.md#update-the-fork)
+or repeat the [manual build](docs/hs2-oled-curve.md#installing-the-fork).
 
 ## Help and diagnostics
 
-Start with [troubleshooting](docs/troubleshooting.md). Before opening an
-[issue](https://github.com/sgtaziz/lian-li-linux/issues), export a diagnostic report
+Start with [troubleshooting](docs/troubleshooting.md). Report fork problems in
+[Str-Ale/lian-li-linux](https://github.com/Str-Ale/lian-li-linux/issues). For problems
+reproduced on upstream, use [upstream issues](https://github.com/sgtaziz/lian-li-linux/issues).
+Before filing, export a diagnostic report
 from **Installation Health**. The export requires daemon logs and includes logs
 from the last daemon startup. Review the report before sharing it.
 
@@ -305,9 +318,10 @@ protocols, and helped build the Vue frontend. All AI output is reviewed before i
 committed. Protocols for the maintainer's own devices were validated on real hardware;
 others rely on community testing, so bug reports are welcome.
 
-This fork's HydroShift II OLED Curve features were written and reviewed by an AI coding
-agent; the fork's owner tested an earlier build on one unit, and the fixes since then
-have not run on hardware. The maintainer worked with Claude on Counterflow and with
+AI coding agents helped write and review this fork's HydroShift II OLED Curve features.
+The fork's maintainer tested selected features on one unit. See the
+[hardware checks](docs/hs2-oled-curve.md#status) for the limits of that testing.
+The maintainer worked with Claude on Counterflow and with
 OpenAI Codex on the Sundiver themes, their original score and the theme gallery.
 
 ## License

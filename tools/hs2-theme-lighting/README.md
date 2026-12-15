@@ -31,7 +31,7 @@ To install one title, add `scarlet-oath` or `sundiver` as the argument. The inst
 4. For two fan banks, select **Left only** on the left bank and **Right only** on the right. For a row across the case choose **Left to right** or **Right to left**. Save again.
 5. During Scarlet Oath's split at 38.76 s, adjust **Ring offset in LEDs** from 0 to 44 to rotate the seam. Reverse the position if the colors face the wrong way. At the transition into rain, add delay if a device changes early or subtract delay if it changes late. The range is −2,000 to +2,000 ms in 10 ms steps. Allow for a playback restart after saving.
 
-Clear all device checkboxes and **Save all** to turn lighting off. Selecting a different title also clears the selection. A missing or invalid track leaves the film playable.
+Each video on the same LCD remembers its devices, position, brightness, delay and ring offset after **Save all**. New titles start with lighting off. To copy settings between videos, [save and apply a lighting preset](https://github.com/Str-Ale/lian-li-linux/blob/main/docs/hs2-oled-curve.md#theme-lighting). Clear all device checkboxes and **Save all** to turn lighting off for that video. A missing or invalid track leaves the film playable.
 
 ## What follows the screen
 

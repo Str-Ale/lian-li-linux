@@ -1,0 +1,86 @@
+# Maintainer: Str-Ale (fork) https://github.com/Str-Ale/lian-li-linux/issues
+pkgname=lianli-linux-str-ale-git
+pkgver=1.3.5.r848.g763b7e14
+pkgrel=1
+pkgdesc="Lian Li Linux with experimental HydroShift II OLED Curve features (Str-Ale fork)"
+arch=('x86_64')
+url="https://github.com/Str-Ale/lian-li-linux"
+license=('MIT' 'GPL-2.0-only WITH Linux-syscall-note' 'BSD-3-Clause' 'IJG')
+depends=('cairo' 'dbus' 'ffmpeg' 'gdk-pixbuf2' 'glib2' 'glibc' 'gtk3' 'hicolor-icon-theme'
+         'libgcc' 'libsoup3' 'libstdc++' 'libusb' 'polkit' 'python' 'python-pillow'
+         'systemd' 'systemd-libs' 'webkit2gtk-4.1')
+optdepends=('evdi-dkms: EVDI desktop mode (userspace library and kernel module)')
+makedepends=('git' 'cargo' 'clang' 'cmake' 'jq' 'nasm' 'npm')
+provides=('lianli-linux')
+conflicts=('lianli-linux' 'lianli-linux-git')
+source=("lian-li-linux-fork::git+${url}.git#branch=main"
+        "git+https://github.com/sisong/tinyuz.git"
+        "git+https://github.com/sisong/HDiffPatch.git")
+sha256sums=('SKIP' 'SKIP' 'SKIP')
+options=('!lto' '!debug')
+
+pkgver() {
+  cd "$srcdir/lian-li-linux-fork"
+  local version
+  version=$(awk -F '"' '/^version = / {print $2; exit}' Cargo.toml)
+  printf '%s.r%s.g%s' "$version" "$(git rev-list --count HEAD)" "$(git rev-parse --short=8 HEAD)"
+}
+
+prepare() {
+  cd "$srcdir/lian-li-linux-fork"
+  git config submodule.vendor/tinyuz.url "$srcdir/tinyuz"
+  git config submodule.vendor/HDiffPatch.url "$srcdir/HDiffPatch"
+  git -c protocol.file.allow=always submodule update --init -- vendor/tinyuz vendor/HDiffPatch
+  cargo fetch --locked --target host-tuple
+}
+
+build() {
+  cd "$srcdir/lian-li-linux-fork"
+  export CARGO_TARGET_DIR="$PWD/target"
+  cargo build --frozen --release
+}
+
+check() {
+  cd "$srcdir/lian-li-linux-fork"
+  node packaging/desktop/check-metainfo.cjs
+  node packaging/polkit/test-recovery-rule.cjs
+}
+
+package() {
+  cd "$srcdir/lian-li-linux-fork"
+  local app=com.sgtaziz.lianlilinux
+  local lib="$pkgdir/usr/lib" share="$pkgdir/usr/share"
+  local units="$lib/systemd" icons="$share/icons/hicolor"
+
+  install -Dm755 -t "$pkgdir/usr/bin" target/release/lianli-{daemon,gui,session,control} \
+    tools/hs2-motor/hs2-motor
+  install -Dm755 tools/hs2-3d-import/hs2_3d_import.py "$pkgdir/usr/bin/hs2-3d-import"
+
+  install -Dm644 -t "$lib/udev/rules.d" packaging/udev/60-lianli.rules
+  install -Dm644 -t "$lib/sysusers.d" packaging/sysusers.d/lianli.conf
+  install -Dm644 -t "$lib/tmpfiles.d" packaging/tmpfiles.d/lianli.conf
+  install -Dm644 -t "$lib/modules-load.d" packaging/modules-load.d/lianli-evdi.conf
+  install -Dm644 -t "$share/polkit-1/rules.d" packaging/polkit/49-lianli-recovery.rules
+
+  install -Dm644 -t "$units/user" packaging/systemd/lianli-{daemon,session}.service
+  install -Dm644 -t "$units/system" packaging/systemd/lianli-{daemon-system,control-recovery}.service
+  install -d "$units/user/default.target.wants" "$units/system/multi-user.target.wants"
+  ln -s ../lianli-session.service "$units/user/default.target.wants/"
+  ln -s ../lianli-control-recovery.service "$units/system/multi-user.target.wants/"
+  bash packaging/debian/check-startup-links.sh "$pkgdir"
+
+  install -Dm644 -t "$pkgdir/etc/xdg/autostart" packaging/desktop/"$app".{session,recovery}.desktop
+  install -Dm644 -t "$share/applications" "packaging/desktop/$app.desktop"
+  install -Dm644 -t "$share/metainfo" "packaging/desktop/$app.metainfo.xml"
+  install -Dm644 -t "$share/man/man1" packaging/man/*.1
+  install -Dm644 assets/icons/32x32.png "$icons/32x32/apps/$app.png"
+  install -Dm644 assets/icons/128x128.png "$icons/128x128/apps/$app.png"
+  install -Dm644 assets/icons/128x128@2x.png "$icons/256x256/apps/$app.png"
+  install -Dm644 assets/icons/icon.svg "$icons/scalable/apps/$app.svg"
+  local licenses="$share/licenses/$pkgname"
+  install -Dm644 LICENSE "$licenses/LICENSE"
+  install -Dm644 crates/lianli-display/src/hermes/UAPI-LICENSE "$licenses/Hermes-KMS-UAPI-LICENSE"
+  install -Dm644 vendor/tinyuz/LICENSE "$licenses/tinyuz-LICENSE"
+  install -Dm644 vendor/HDiffPatch/LICENSE "$licenses/HDiffPatch-LICENSE"
+  bash packaging/debian/install-jpeg-license.sh "$licenses"
+}
