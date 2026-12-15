@@ -314,9 +314,10 @@ OpenAI Codex on the Sundiver themes, their original score and the theme gallery.
 
 The software, installers, editable lighting tracks and Counterflow use the [MIT license](LICENSE).
 
-Scarlet Oath and Sundiver films, artwork, previews and music have [separate media terms](MEDIA-TERMS.md).
+The fork's original media releases and gallery previews follow the [media terms](MEDIA-TERMS.md)
+unless a file or release specifies a different license.
 Personal use, local tweaks and noncommercial videos of your setup are welcome.
-Get permission before redistributing the media or using it commercially.
+Get permission before rehosting or redistributing the media or using it commercially.
 
 This project is not affiliated with Lian Li Industrial Co., Ltd.
 Protocol information was obtained through reverse engineering for interoperability purposes.

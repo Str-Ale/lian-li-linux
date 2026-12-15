@@ -1,23 +1,26 @@
-# Scarlet Oath and Sundiver media terms
+# Media terms for the Str-Ale fork of Lian Li Linux
 
-Published 13 December 2026 by the maintainer of [Str-Ale/lian-li-linux](https://github.com/Str-Ale/lian-li-linux).
+Updated 15 December 2026 by the maintainer of [Str-Ale/lian-li-linux](https://github.com/Str-Ale/lian-li-linux).
 
-These terms cover the original **Scarlet Oath** and **Sundiver** media in the
-[gallery](https://lianlinux.ezpztool.ch/) and the
-[Scarlet Oath](https://github.com/Str-Ale/lian-li-linux/releases/tag/scarlet-oath-1)
-and [Sundiver](https://github.com/Str-Ale/lian-li-linux/releases/tag/sundiver-1)
-downloads. This includes the videos and artwork in both theme editions, stills,
-panel previews, rendered lighting demonstrations, music and sound mixes.
+These terms cover all original media we publish for this fork, including
+current and future [releases](https://github.com/Str-Ale/lian-li-linux/releases)
+and the [gallery](https://lianlinux.ezpztool.ch/). If a specific file or
+release carries different terms, those terms take precedence for that material.
+
+This includes films, loops, animations, artwork, stills, wallpapers, panel
+previews, rendered lighting demonstrations, music and sound mixes. The same
+terms apply to every edition, resolution and format, whether the media comes
+with a theme or as a separate download.
 
 ## What you can do
 
 - Download, keep backups and play the media for personal, noncommercial use.
 - Make local changes for your own noncommercial use, such as cropping a loop,
   changing its format or using a still as your wallpaper.
-- Record and share noncommercial videos of your own setup showing the themes
+- Record and share noncommercial videos of your own setup showing the media
   in use, including local changes and the accompanying music.
 
-To share a theme with someone, link to the gallery or the official release.
+To share the files with someone, link to the gallery or the official release.
 
 ## When you need permission
 
@@ -33,13 +36,13 @@ To [request permission from the fork maintainer](https://github.com/Str-Ale/lian
 name the media and describe the proposed use. Requests are public. Leave out
 private information.
 
-## Scope
+## Other licenses and prior permissions
 
 The software, installers and editable lighting tracks remain under the
 [MIT license](https://github.com/Str-Ale/lian-li-linux/blob/main/LICENSE).
-Counterflow keeps its MIT license and the credits in its `CREDITS.md`.
-The separate media terms apply to the rendered lighting videos, even though
-the lighting tracks are MIT-licensed.
+These media terms cover the lighting videos we render and publish.
+[Counterflow](https://github.com/Str-Ale/lian-li-linux/releases/tag/counterflow-1)
+keeps its MIT license and the credits in its `CREDITS.md`.
 
 The maintainer grants these permissions only for rights they control and
 reserves all other rights they hold. These terms leave prior permissions,

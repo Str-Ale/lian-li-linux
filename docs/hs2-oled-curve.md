@@ -70,9 +70,9 @@ Both scripts run with `/usr/bin/python3`. `hs2-motor` needs no extra modules. `h
 
 L-Connect 3 offers 3D themes for the OLED Curve. The daemon loops H.264 video on the panel and sends live readings as a transparent overlay about once a second. When the global **Max FPS Limit** is below the native rate, it prepares a capped copy at the original animation speed. This takes extra time and temporary space. At the native rate it streams the original file.
 
-The [gallery](https://lianlinux.ezpztool.ch/) offers five original themes. [Scarlet Oath](#scarlet-oath) and [Sundiver](#sundiver) each include a Cinema edition. [Counterflow](#counterflow) has its own download. All five work independently of L-Connect 3 files. The fork ships none of Lian Li's videos, sprites or templates. You can [import those separately](#import-the-themes) from your own installation.
+The [gallery](https://lianlinux.ezpztool.ch/) offers original themes, including the [Inkfall collection](https://github.com/Str-Ale/lian-li-linux/releases/tag/inkfall-1). [Scarlet Oath](#scarlet-oath) and [Sundiver](#sundiver) each include a Cinema edition. [Counterflow](#counterflow) has its own download. These themes work independently of L-Connect 3 files. The fork ships none of Lian Li's videos, sprites or templates. You can [import those separately](#import-the-themes) from your own installation.
 
-The [Scarlet Oath and Sundiver media terms](https://github.com/Str-Ale/lian-li-linux/blob/main/MEDIA-TERMS.md) allow personal use, local changes and noncommercial videos of your setup. Get permission before redistributing the media or using it commercially. The software, installers, editable lighting tracks and Counterflow remain MIT-licensed.
+The fork's [media terms](../MEDIA-TERMS.md) cover original media releases and gallery previews unless a file or release specifies different terms. Personal use, local changes and noncommercial videos of your setup are welcome. Get permission before rehosting or redistributing the media or using it commercially. The software, installers, editable lighting tracks and Counterflow remain MIT-licensed.
 
 ### Scarlet Oath
 

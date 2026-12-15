@@ -27,7 +27,7 @@ You are solely responsible for your hardware, its cooling and your use of this f
 
 L-Connect 3's 3D theme videos, sprites and templates belong to Lian Li or its licensors. This fork neither distributes nor licenses them. You import them from your own L-Connect 3 installation and must have the right to use them.
 
-Scarlet Oath, Sundiver and Counterflow were made for this fork. Their downloads contain no Lian Li media. [Separate media terms](MEDIA-TERMS.md) cover the films, artwork, previews and music for Scarlet Oath and Sundiver, including both Cinema editions. Counterflow's `CREDITS.md` explains its MIT license and font credit.
+The [media terms](MEDIA-TERMS.md) cover original media published for this fork, including gallery previews, unless a file or release specifies different terms. Third-party materials keep their own licenses. Counterflow's `CREDITS.md` explains its MIT license and font credit.
 
 Lian Li, L-Connect and HydroShift are trademarks of their owners. This fork is not affiliated with, sponsored or endorsed by Lian Li or the upstream maintainer, sgtaziz.
 
