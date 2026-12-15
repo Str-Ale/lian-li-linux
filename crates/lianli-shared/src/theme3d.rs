@@ -53,6 +53,56 @@ pub struct Theme3dSettings {
     pub slots: Vec<Theme3dSlotConfig>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lighting: Vec<LightingTarget>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sensor_mask: Option<Theme3dSensorMask>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Theme3dSensorMask {
+    pub x: u8,
+    pub y: u8,
+    pub slots: Vec<Theme3dSlotConfig>,
+}
+
+impl Theme3dSensorMask {
+    pub fn is_valid(&self) -> bool {
+        self.x <= 100
+            && self.y <= 100
+            && (1..=MAX_SLOTS).contains(&self.slots.len())
+            && self.slots.iter().all(|slot| {
+                slot.metric.as_deref().and_then(metric_unit).is_some()
+                    && !matches!(slot.source, Some(SensorSourceConfig::Command { .. }))
+                    && slot
+                        .bar_max
+                        .is_none_or(|max| (0.0..=1_000_000.0).contains(&max))
+            })
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Theme3dVideoSettings {
+    pub theme: String,
+    #[serde(default)]
+    pub slots: Vec<Theme3dSlotConfig>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lighting: Vec<LightingTarget>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Theme3dPreset<T> {
+    pub name: String,
+    pub value: T,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub struct Theme3dPreferences {
+    pub videos: Vec<Theme3dVideoSettings>,
+    pub lighting_presets: Vec<Theme3dPreset<Vec<LightingTarget>>>,
+    pub mask_presets: Vec<Theme3dPreset<Theme3dSensorMask>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_mask: Option<Theme3dSensorMask>,
+    pub resume_mask: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -506,6 +556,9 @@ mod tests {
             "theme3d": {"theme": "3D9tech", "slots": [{"metric": "CPUTEMP", "source": null, "bar_max": null}]}
         });
         let mut cfg: LcdConfig = serde_json::from_value(json).unwrap();
+        let legacy = serde_json::to_value(&cfg).unwrap();
+        assert!(legacy.get("theme3d_preferences").is_none());
+        assert!(legacy["theme3d"].get("sensor_mask").is_none());
         let settings = cfg.theme3d_settings().unwrap();
         assert_eq!(settings.theme, "3D9tech");
         assert_eq!(settings.slots[0].metric.as_deref(), Some("CPUTEMP"));
@@ -530,6 +583,54 @@ mod tests {
     }
 
     #[test]
+    fn dormant_video_and_named_presets_round_trip_without_becoming_active() {
+        let lights = serde_json::json!([{
+            "device_id":"ring","brightness":100,"position":"reverse","delay_ms":-350,"rotation":2
+        }]);
+        let mask = serde_json::json!({"x":20,"y":100,"slots":[{
+            "metric":"CPUFAN","source":{"type":"aio_pump","device_id":"pump"},"bar_max":3000.0
+        }]});
+        let prefs = serde_json::json!({
+            "videos":[{"theme":"night","slots":[],"lighting":lights}],
+            "lighting_presets":[{"name":"Dim","value":lights}],
+            "mask_presets":[{"name":"Speed","value":mask}],
+            "resume_mask":false
+        });
+        let cfg: LcdConfig = serde_json::from_value(serde_json::json!({
+            "index":0,"type":"video","path":"day.mp4","theme3d":{"theme":"day","sensor_mask":mask},
+            "theme3d_preferences":prefs
+        }))
+        .unwrap();
+        cfg.validate_settings().unwrap();
+        let saved = serde_json::to_value(&cfg).unwrap();
+        assert_eq!(saved["theme3d_preferences"], prefs);
+        assert_eq!(saved["theme3d"]["sensor_mask"], mask);
+        assert!(cfg.theme3d_settings().unwrap().lighting.is_empty());
+    }
+
+    #[test]
+    fn masks_require_bounded_positions_and_known_non_command_readings() {
+        let mut mask: Theme3dSensorMask = serde_json::from_value(serde_json::json!({
+            "x":0,"y":100,"slots":[{"metric":"CPUTEMP"}]
+        }))
+        .unwrap();
+        assert!(mask.is_valid());
+        mask.x = 101;
+        assert!(!mask.is_valid());
+        mask.x = 50;
+        mask.slots[0].source = Some(SensorSourceConfig::Command { cmd: "test".into() });
+        assert!(!mask.is_valid());
+        mask.slots[0].source = None;
+        mask.slots[0].metric = Some("unknown".into());
+        assert!(!mask.is_valid());
+        mask.slots[0].metric = Some("GPULOAD".into());
+        mask.slots = vec![mask.slots[0].clone(); 5];
+        assert!(!mask.is_valid());
+        mask.slots.clear();
+        assert!(!mask.is_valid());
+    }
+
+    #[test]
     fn manifest_resolution_prefers_the_library_then_the_video_folder() {
         let library = tempfile::tempdir().unwrap();
         let elsewhere = tempfile::tempdir().unwrap();
@@ -539,8 +640,7 @@ mod tests {
         }
         let settings = |theme: &str| Theme3dSettings {
             theme: theme.into(),
-            slots: Vec::new(),
-            lighting: Vec::new(),
+            ..Default::default()
         };
         let copied_video = elsewhere.path().join("3D9tech/video.mp4");
         let resolve = |theme: &str, video: Option<&Path>| {
@@ -580,8 +680,7 @@ mod tests {
     fn a_missing_theme_names_an_import_command_that_works_in_a_shell() {
         let settings = Theme3dSettings {
             theme: "3D1Wave".into(),
-            slots: Vec::new(),
-            lighting: Vec::new(),
+            ..Default::default()
         };
         for (library, dest) in [
             ("/var/lib/lianli/3d-themes", "/var/lib/lianli/3d-themes"),

@@ -13,6 +13,7 @@ pub const MEDIA_DECODE: &str = "media_decode";
 pub const INSTALLATION_HEALTH: &str = "installation_health";
 pub const DESKTOP_RETRY: &str = "desktop_retry";
 pub const SENSOR_PREVIEW: &str = "sensor_preview";
+pub const THEME3D_PRESETS: &str = "theme3d_presets";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DaemonBuildInfo {

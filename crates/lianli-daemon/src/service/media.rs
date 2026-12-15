@@ -62,6 +62,14 @@ fn asset_cache_key(
     default_fps: f32,
     hardware_video: bool,
 ) -> ConfigKey {
+    let mut video;
+    let device = if device.theme3d_preferences.is_some() {
+        video = device.clone();
+        video.theme3d_preferences = None;
+        &video
+    } else {
+        device
+    };
     let base = format!(
         "{}|fps:{default_fps}|hw:{hardware_video}",
         config_identity(device)
@@ -1342,6 +1350,25 @@ mod tests {
         assert!(service.media_assets.contains_key(&0));
         assert_eq!(serde_json::to_value(&service.config).unwrap(), saved);
         assert!(!root.path().join("config.json").exists());
+    }
+
+    #[test]
+    fn saving_presets_leaves_playback_alone_but_applying_a_mask_reloads_the_overlay() {
+        let mut lcd: LcdConfig =
+            serde_json::from_str(r#"{"index":0,"type":"video","theme3d":{"theme":"day"}}"#)
+                .unwrap();
+        let key = super::asset_cache_key(&lcd, &[], 25.0, true);
+        let mask = serde_json::json!({"x":50,"y":100,"slots":[{"metric":"CPULOAD"}]});
+        lcd.theme3d_preferences = Some(
+            serde_json::from_value(serde_json::json!({
+                "videos":[{"theme":"night","lighting":[{"device_id":"ring","brightness":70}]}],
+                "mask_presets":[{"name":"Load","value":mask}]
+            }))
+            .unwrap(),
+        );
+        assert_eq!(super::asset_cache_key(&lcd, &[], 25.0, true), key);
+        lcd.theme3d.as_mut().unwrap().sensor_mask = Some(serde_json::from_value(mask).unwrap());
+        assert_ne!(super::asset_cache_key(&lcd, &[], 25.0, true), key);
     }
 
     #[test]

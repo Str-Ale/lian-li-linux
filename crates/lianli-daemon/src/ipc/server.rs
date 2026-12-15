@@ -81,6 +81,7 @@ pub fn build_info() -> lianli_shared::daemon::DaemonBuildInfo {
             lianli_shared::daemon::INSTALLATION_HEALTH.into(),
             lianli_shared::daemon::DESKTOP_RETRY.into(),
             lianli_shared::daemon::SENSOR_PREVIEW.into(),
+            lianli_shared::daemon::THEME3D_PRESETS.into(),
             "daemon_info".into(),
             "hardware_video".into(),
             "media_preparation".into(),

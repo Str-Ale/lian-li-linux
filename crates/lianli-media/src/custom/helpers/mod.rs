@@ -5,11 +5,11 @@ mod fonts;
 mod formatting;
 mod text;
 
-pub(crate) use drawing::fast_overlay;
 pub(super) use drawing::{
-    blit_with_opacity, draw_annulus, fast_resize_rgba, fill_rect_clipped_rounded,
-    fill_rounded_rect, fit_image, range_color, range_color_blended, unit_interval,
+    blit_with_opacity, draw_annulus, fast_resize_rgba, fill_rect_clipped_rounded, fit_image,
+    range_color, range_color_blended, unit_interval,
 };
+pub(crate) use drawing::{fast_overlay, fill_rounded_rect};
 pub(super) use fonts::{load_font_from_disk, resolve_font};
 pub(super) use formatting::{format_sensor_readout, render_value_format};
 pub(super) use text::draw_text_widget;

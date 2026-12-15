@@ -22,6 +22,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 
+mod sensor_mask;
+use sensor_mask::SensorMask;
+
 const SENSOR_RETRY: Duration = Duration::from_secs(2);
 const NVIDIA_LIST_MAX_WAIT: Duration = Duration::from_secs(64);
 const CANVAS_WIDTH: u32 = 1080;
@@ -569,6 +572,7 @@ pub struct Theme3dAsset {
     )>,
     slots: Vec<Slot>,
     digits: Option<DigitSprites>,
+    mask: Option<SensorMask>,
     sensors: Mutex<Sensors>,
 }
 
@@ -583,14 +587,7 @@ impl std::fmt::Debug for Theme3dAsset {
             .field("id", &self.id)
             .field("video", &self.video)
             .field("fps", &self.fps)
-            .field(
-                "metrics",
-                &self
-                    .slots
-                    .iter()
-                    .map(|slot| &slot.metric)
-                    .collect::<Vec<_>>(),
-            )
+            .field("metrics", &self.metrics().collect::<Vec<_>>())
             .finish()
     }
 }
@@ -625,6 +622,20 @@ impl Theme3dAsset {
         settings: Option<&Theme3dSettings>,
         sensors: impl FnOnce() -> &'a [SensorInfo],
     ) -> Result<Theme3dAsset, MediaError> {
+        Self::load_with_sources(
+            theme_json,
+            settings,
+            sensors,
+            lianli_shared::fonts::default_font_path,
+        )
+    }
+
+    fn load_with_sources<'a>(
+        theme_json: &Path,
+        settings: Option<&Theme3dSettings>,
+        sensors: impl FnOnce() -> &'a [SensorInfo],
+        mask_font: impl FnOnce() -> Option<PathBuf>,
+    ) -> Result<Theme3dAsset, MediaError> {
         let manifest = load_manifest(theme_json)
             .map_err(|error| MediaError::InvalidConfig(format!("{error:#}")))?;
         if !(manifest.fps.is_finite() && manifest.fps > 0.0) {
@@ -641,34 +652,37 @@ impl Theme3dAsset {
                 video.display()
             )));
         }
-        let sprites = dir.join("sprites");
-        let all_sensors = if manifest.slots.is_empty() {
+        let mask = settings
+            .and_then(|settings| settings.sensor_mask.as_ref())
+            .and_then(|config| SensorMask::load(config, mask_font));
+        let all_sensors = if manifest.slots.is_empty() && mask.is_none() {
             &[][..]
         } else {
             sensors()
         };
         let now = Instant::now();
-        let (slots, slot_sensors): (Vec<Slot>, Vec<SlotSensor>) = manifest
-            .slots
-            .iter()
-            .enumerate()
-            .map(|(index, layout)| {
+        let mut slots = Vec::new();
+        let mut slot_sensors = Vec::new();
+        let mut digits = None;
+        if let Some(mask) = &mask {
+            slot_sensors.extend(
+                mask.lookups()
+                    .map(|lookup| SlotSensor::new(lookup, all_sensors, now)),
+            );
+        } else if !manifest.slots.is_empty() {
+            let sprites = dir.join("sprites");
+            for (index, layout) in manifest.slots.iter().enumerate() {
                 let config = settings.and_then(|settings| settings.slots.get(index));
                 let slot = Slot::load(&manifest, layout, config, &sprites)?;
                 let lookup = SensorLookup::for_slot(config, &slot.metric);
-                Ok((slot, SlotSensor::new(lookup, all_sensors, now)))
-            })
-            .collect::<Result<Vec<_>, MediaError>>()?
-            .into_iter()
-            .unzip();
-        let digits = if slots.is_empty() {
-            None
-        } else {
-            Some(DigitSprites::load(&sprites)?)
-        };
+                slots.push(slot);
+                slot_sensors.push(SlotSensor::new(lookup, all_sensors, now));
+            }
+            digits = Some(DigitSprites::load(&sprites)?);
+        }
         let mut hide_ranges = manifest.hide_ranges;
         // The all-zero pair is padding and cannot select the first frame alone.
-        hide_ranges.retain(|pair| !slots.is_empty() && *pair != [0, 0]);
+        hide_ranges.retain(|pair| !slot_sensors.is_empty() && *pair != [0, 0]);
         Ok(Self {
             lighting: settings
                 .and_then(|settings| {
@@ -686,6 +700,7 @@ impl Theme3dAsset {
             transcode: None,
             slots,
             digits,
+            mask,
             sensors: Mutex::new(Sensors {
                 list: SensorList::new(all_sensors),
                 slots: slot_sensors,
@@ -742,7 +757,14 @@ impl Theme3dAsset {
     }
 
     pub fn has_overlay(&self) -> bool {
-        !self.slots.is_empty()
+        self.mask.is_some() || !self.slots.is_empty()
+    }
+
+    fn metrics(&self) -> impl Iterator<Item = &str> {
+        self.slots
+            .iter()
+            .map(|slot| slot.metric.as_str())
+            .chain(self.mask.iter().flat_map(SensorMask::metrics))
     }
 
     pub fn read_values(&self) -> Vec<Option<f32>> {
@@ -765,17 +787,13 @@ impl Theme3dAsset {
         let resolved: Vec<Option<ResolvedSensor>> = {
             let mut sensors = self.sensors.lock();
             let Sensors { list, slots } = &mut *sensors;
-            self.slots
-                .iter()
+            self.metrics()
                 .zip(slots.iter_mut())
-                .map(|(slot, sensor)| {
+                .map(|(metric, sensor)| {
                     let retrying = sensor.retry_at.is_some();
                     let current = sensor.current(now, |lookup| resolve(list, lookup));
                     if retrying && current.is_some() {
-                        debug!(
-                            "3D theme '{}' found the sensor for {}",
-                            self.id, slot.metric
-                        );
+                        debug!("3D theme '{}' found the sensor for {}", self.id, metric);
                     }
                     current
                 })
@@ -805,21 +823,31 @@ impl Theme3dAsset {
 
     pub fn render_overlay(&self, values: &[Option<f32>]) -> Result<Vec<u8>, MediaError> {
         let mut canvas = RgbaImage::new(CANVAS_WIDTH, CANVAS_HEIGHT);
-        if let Some(digits) = &self.digits {
+        if let Some(mask) = &self.mask {
+            mask.draw(&mut canvas, values)?;
+        } else if let Some(digits) = &self.digits {
             for (index, slot) in self.slots.iter().enumerate() {
                 slot.draw(&mut canvas, values.get(index).copied().flatten(), digits);
             }
         }
-        let mut png = Vec::new();
-        PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
-            .write_image(
-                canvas.as_raw(),
-                CANVAS_WIDTH,
-                CANVAS_HEIGHT,
-                ExtendedColorType::Rgba8,
-            )?;
+        let png = encode_overlay(&canvas)?;
+        if png.len() > lianli_shared::screen::ScreenInfo::HYDROSHIFT2_OLED_CURVE.max_payload {
+            return Err(MediaError::PayloadTooLarge { size: png.len() });
+        }
         Ok(png)
     }
+}
+
+pub(crate) fn encode_overlay(canvas: &RgbaImage) -> Result<Vec<u8>, MediaError> {
+    let mut png = Vec::new();
+    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::Adaptive)
+        .write_image(
+            canvas.as_raw(),
+            canvas.width(),
+            canvas.height(),
+            ExtendedColorType::Rgba8,
+        )?;
+    Ok(png)
 }
 
 #[cfg(test)]
@@ -827,6 +855,7 @@ mod tests {
     use super::*;
     use lianli_shared::config::LcdConfig;
     use lianli_shared::screen::ScreenInfo;
+    use lianli_shared::theme3d::Theme3dSensorMask;
 
     // (capture-relative layer file, theme id, value read in the image)
     const GOLDENS: &[(&str, &str, f32)] = &[
@@ -995,13 +1024,13 @@ mod tests {
     fn long_values_stay_on_canvas() {
         let theme = themes_dir().join("3D9tech");
         let settings = Theme3dSettings {
-            lighting: Vec::new(),
             theme: "3D9tech".into(),
             slots: vec![Theme3dSlotConfig {
                 metric: Some("CPUFAN".into()),
                 source: None,
                 bar_max: None,
             }],
+            ..Default::default()
         };
         let asset = Theme3dAsset::load(&theme.join("theme.json"), Some(&settings), &[]).unwrap();
         let manifest = lianli_shared::theme3d::load_manifest(&theme.join("theme.json")).unwrap();
@@ -1024,6 +1053,122 @@ mod tests {
         std::fs::write(dir.path().join("theme.json"), MANIFEST).unwrap();
         let error = Theme3dAsset::load(&dir.path().join("theme.json"), None, &[]).unwrap_err();
         assert!(error.to_string().contains("video.h264"), "{error}");
+    }
+
+    fn constant_slot(metric: &str, value: f32) -> Theme3dSlotConfig {
+        Theme3dSlotConfig {
+            metric: Some(metric.into()),
+            source: Some(SensorSourceConfig::Constant { value }),
+            bar_max: None,
+        }
+    }
+
+    fn mask_font() -> Option<PathBuf> {
+        Some(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../templates/assets/neon-us88/JetBrainsMonoNL-Medium.ttf"),
+        )
+    }
+
+    #[test]
+    fn mask_on_a_slotless_video_fits_the_curve_and_tracks_each_sensor() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("theme.json");
+        let mut manifest: Theme3dManifest = serde_json::from_str(MANIFEST).unwrap();
+        manifest.hide_ranges = vec![[0, 0], [8, 12]];
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        std::fs::write(dir.path().join("video.h264"), b"").unwrap();
+        let mut fan = constant_slot("CPUFAN", 3000.0);
+        fan.bar_max = Some(4000.0);
+        let slots = [
+            constant_slot("CPUTEMP", 25.0),
+            constant_slot("GPULOAD", 50.0),
+            fan,
+            constant_slot("RAMLOAD", 100.0),
+        ];
+        for (n, x, y, left, top) in [(1, 0, 100, 48, 840), (4, 100, 0, 832, 48)] {
+            let settings = Theme3dSettings {
+                sensor_mask: Some(Theme3dSensorMask {
+                    x,
+                    y,
+                    slots: slots[..n].to_vec(),
+                }),
+                ..Default::default()
+            };
+            let asset =
+                Theme3dAsset::load_with_sources(&path, Some(&settings), || &[], mask_font).unwrap();
+            assert!(asset.has_overlay());
+            assert_eq!(asset.hide_ranges(), &[[8, 12]]);
+            let values = asset.read_values();
+            assert_eq!(
+                values,
+                &[Some(25.0), Some(50.0), Some(3000.0), Some(100.0)][..n]
+            );
+            let png = asset.render_overlay(&values).unwrap();
+            assert!(png.len() < ScreenInfo::HYDROSHIFT2_OLED_CURVE.max_payload);
+            let panel = image::load_from_memory(&png).unwrap().to_rgba8();
+            assert_eq!(panel.dimensions(), (1080, 2288));
+            let view = image::imageops::rotate270(&panel);
+            let right = left + n as u32 * 352;
+            assert!(view.enumerate_pixels().all(|(x, y, pixel)| {
+                pixel[3] == 0 || ((left..right).contains(&x) && (top..top + 192).contains(&y))
+            }));
+            for i in 0..n as u32 {
+                let x = left + 352 * i + 28;
+                let reading = image::imageops::crop_imm(&view, x, top + 62, 296, 92);
+                assert!(reading
+                    .to_image()
+                    .pixels()
+                    .any(|p| p[0] > 240 && p[3] == 255));
+                let lit = (x..x + 296)
+                    .filter(|&px| view.get_pixel(px, top + 165)[3] == 255)
+                    .count();
+                assert_eq!(lit, (i + 1) as usize * 74);
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_or_unavailable_mask_leaves_the_native_sensors_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("theme.json");
+        let mut manifest: Theme3dManifest = serde_json::from_str(MANIFEST).unwrap();
+        add_native_slot(dir.path(), &mut manifest);
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        std::fs::write(dir.path().join("video.h264"), b"").unwrap();
+        let mut settings = Theme3dSettings {
+            slots: vec![constant_slot("CPULOAD", 34.0)],
+            ..Default::default()
+        };
+        let native = |settings: &Theme3dSettings| {
+            Theme3dAsset::load_with_sources(
+                &path,
+                Some(settings),
+                || &[],
+                || panic!("unexpected font lookup"),
+            )
+            .unwrap()
+            .read_values()
+        };
+        assert_eq!(native(&settings), [Some(34.0)]);
+        let mask = Theme3dSensorMask {
+            x: 0,
+            y: 100,
+            slots: vec![constant_slot("GPUTEMP", 86.0)],
+        };
+        settings.sensor_mask = Some(Theme3dSensorMask {
+            x: 101,
+            ..mask.clone()
+        });
+        assert_eq!(native(&settings), [Some(34.0)]);
+        settings.sensor_mask = Some(mask);
+        let load = |font: fn() -> Option<PathBuf>| {
+            Theme3dAsset::load_with_sources(&path, Some(&settings), || &[], font)
+                .unwrap()
+                .read_values()
+        };
+        assert_eq!(load(|| None), [Some(34.0)]);
+        assert_eq!(load(mask_font), [Some(86.0)]);
     }
 
     fn theme_entry(theme: &str, video: &Path) -> LcdConfig {
@@ -1136,6 +1281,30 @@ mod tests {
         );
     }
 
+    fn add_native_slot(theme: &Path, manifest: &mut Theme3dManifest) {
+        let sprites = theme.join("sprites");
+        let sprite = RgbaImage::new(1, 1);
+        for folder in ["label", "unit", "digits3", "digits4"] {
+            std::fs::create_dir_all(sprites.join(folder)).unwrap();
+        }
+        sprite.save(sprites.join("label/CPULOAD.png")).unwrap();
+        sprite.save(sprites.join("unit/PERCENT.png")).unwrap();
+        for folder in ["digits3", "digits4"] {
+            for glyph in DIGIT_GLYPHS {
+                sprite
+                    .save(sprites.join(folder).join(format!("{glyph}.png")))
+                    .unwrap();
+            }
+        }
+        manifest.slots.push(Theme3dSlotLayout {
+            metric: "CPULOAD".into(),
+            label_center: [0, 0],
+            value_center: [0, 0],
+            unit_center: [0, 0],
+            bar: None,
+        });
+    }
+
     #[test]
     fn lower_fps_caps_retime_the_stream_and_retain_it_until_the_asset_is_dropped() {
         let library = tempfile::tempdir().unwrap();
@@ -1175,27 +1344,7 @@ mod tests {
         .unwrap();
         assert!(slotless.hide_ranges().is_empty());
 
-        let sprites = theme.join("sprites");
-        let sprite = RgbaImage::new(1, 1);
-        for folder in ["label", "unit", "digits3", "digits4"] {
-            std::fs::create_dir_all(sprites.join(folder)).unwrap();
-        }
-        sprite.save(sprites.join("label/CPULOAD.png")).unwrap();
-        sprite.save(sprites.join("unit/PERCENT.png")).unwrap();
-        for folder in ["digits3", "digits4"] {
-            for glyph in DIGIT_GLYPHS {
-                sprite
-                    .save(sprites.join(folder).join(format!("{glyph}.png")))
-                    .unwrap();
-            }
-        }
-        manifest.slots.push(Theme3dSlotLayout {
-            metric: "CPULOAD".into(),
-            label_center: [0, 0],
-            value_center: [0, 0],
-            unit_center: [0, 0],
-            bar: None,
-        });
+        add_native_slot(&theme, &mut manifest);
         std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
         let native = Theme3dAsset::load(&path, None, &[]).unwrap();
         assert_eq!(native.hide_ranges(), &[[1, 1], [2, 4], [150, 308]]);
@@ -1255,13 +1404,13 @@ mod tests {
         let theme_json = themes_dir().join("3D9tech/theme.json");
         let reading = |value: f32| {
             let settings = Theme3dSettings {
-                lighting: Vec::new(),
                 theme: "3D9tech".into(),
                 slots: vec![Theme3dSlotConfig {
                     metric: None,
                     source: Some(lianli_shared::media::SensorSourceConfig::Constant { value }),
                     bar_max: None,
                 }],
+                ..Default::default()
             };
             Theme3dAsset::load(&theme_json, Some(&settings), &[])
                 .unwrap()
@@ -1338,6 +1487,7 @@ mod tests {
             transcode: None,
             slots,
             digits: None,
+            mask: None,
             sensors: Mutex::new(Sensors {
                 list: SensorList::new(&[]),
                 slots: slot_sensors,

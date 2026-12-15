@@ -101,6 +101,10 @@ An optional `lighting.json` next to `theme.json` can extend the movie's colors o
 
 With a matching fork daemon and GUI, save a regular RGB effect first, enable **Use H.264**, then open **3D theme** and choose **Refresh**. Select a theme with a track, choose devices under **Follow theme lighting · Experimental** and **Save all**. Clear the selections and save to return to your regular effects.
 
+Each 3D video on the same LCD entry remembers its selected devices, position, brightness, delay and ring offset. You can switch between videos while editing. **Save all** keeps the settings for every video you edited. New videos start with theme lighting off.
+
+To reuse the current setup, enter a name under **Follow theme lighting** and choose **Save as preset**. On a different video with a lighting track, select that preset and choose **Apply**. This copies the settings. Editing the copy leaves the preset and the first video alone. If a device is offline or another effect controls it, the app keeps the saved preset and disables **Apply** until all its devices are available.
+
 The daemon estimates playback time from USB transfers. Each loop provides another timing reference. The screen reports buffer status without a display timestamp, so use **Delay** to line up the physical lights. The SL-Infinity hub changes per-fan colors at scene boundaries. The OLED ring can follow the transitions between them.
 
 See the [lighting tracks and setup guide](../tools/hs2-theme-lighting/README.md) for Scarlet Oath and Sundiver, calibration and the file format.
@@ -231,7 +235,7 @@ The card can also show these messages:
 - The card warns when the selected theme is missing, including when the library is empty. If the source library is missing after a transfer, the managed MP4 can play without overlays. Restore the library and use **Retry failed media** to recover the theme. For system mode, see [With the system service](#with-the-system-service).
 - Under **Orientation**, "3D themes play in the orientation L-Connect 3 made them for." replaces the picker.
 
-Choosing another theme resets all value settings. Clicking the selected theme again keeps them.
+Each theme remembers its own value settings on this LCD. To keep the same readings across videos, enable the [shared sensor mask](#shared-sensor-mask).
 
 Each value position in the theme gets a block (**Value 1**, **Value 2**) with these settings:
 
@@ -259,6 +263,14 @@ Negative readings show as 0. Values with four or more digits use the theme's 4-d
 
 **Copy into managed storage**, under **Manage copies** on the LCD page, copies the entry's `video.mp4` like any other video and points the entry at the copy. The theme still plays from the library, so keep the library in place. A 3D theme entry without a theme blocks the copy with "`<screen>`: choose a 3D theme".
 
+### Shared sensor mask
+
+With a matching GUI and daemon, turn on **Shared sensor mask** on a 3D theme. The same strip follows every 3D video on that LCD, including videos with no built-in gauges. It starts with CPU temperature and CPU usage. Use **Add reading** and **Remove** to show one to four readings. Set each metric, sensor and bar maximum as above. Missing readings show two dashes.
+
+**Horizontal position** and **Vertical position** move the whole strip within the screen margins. Zero places it at the left or top edge, 50 centers it and 100 places it at the right or bottom edge. The thumbnail uses sample readings. During H.264 playback the strip follows the theme’s hidden intervals. Turn it off to restore the theme’s own gauges. The last strip stays available when you turn it back on.
+
+**Save as preset** stores a copy of the readings and placement under a name. Select a preset and choose **Apply** to recall it, **Update** to replace it with the current settings, or the trash button to delete it. Each LCD entry can keep 32 sensor masks and 32 lighting presets. All these changes stay in the draft until **Save all**. Presets leave regular RGB effects alone.
+
 ### The config entry
 
 A 3D theme is stored in `config.json` as an ordinary video entry with extra `theme3d` settings. `null` keeps the theme's default. Other fields are omitted here:
@@ -269,6 +281,8 @@ A 3D theme is stored in `config.json` as an ordinary video entry with extra `the
 ```
 
 The daemon finds the theme by its id, in `<config dir>/3d-themes/<id>/theme.json`. If that file does not exist, it uses the `theme.json` next to `path`. It plays the `video.h264` from the folder of the manifest it found. `path` must still name a readable file, because the daemon checks it like any other video.
+
+The optional `theme3d.sensor_mask` holds the active strip. Without it, or if the daemon cannot load a usable font, the theme uses its native layout. The optional LCD field `theme3d_preferences` stores inactive video settings by theme ID and the named presets. Neither field changes the files in the theme library. Older daemons may drop these fields when saving.
 
 ### 3D video as a template background
 

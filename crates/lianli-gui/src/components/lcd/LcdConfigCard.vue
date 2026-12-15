@@ -19,6 +19,7 @@ import { brightnessError } from "@/utils/brightnessControl";
 import { matchesMediaFile, pickMediaFile } from "@/utils/mediaPicker";
 import { h264Disabled } from "@/utils/h264";
 import { isTheme3d } from "@/utils/theme3dEntry";
+import { enterThemeMode, leaveThemeMode } from "@/utils/theme3dPresets";
 import SensorGaugeEditor from "@/components/lcd/SensorGaugeEditor.vue";
 import Theme3dPanel from "@/components/lcd/Theme3dPanel.vue";
 import ColorPicker from "@/components/rgb/ColorPicker.vue";
@@ -113,12 +114,13 @@ function onMediaType(v: MediaType) {
   if (v === "theme3d") {
     props.entry.type = "video";
     props.entry.path = null;
-    props.entry.theme3d = { theme: "", slots: [] };
+    enterThemeMode(props.entry);
     config.markDirty();
     return;
   }
   const pathKind = v === "sensor" ? "image" : v;
   if (theme3d.value) {
+    if (daemon.info?.capabilities?.includes("theme3d_presets")) leaveThemeMode(props.entry);
     props.entry.path = null;
   } else if ((pathKind === "image" || pathKind === "video" || pathKind === "gif") && props.entry.path && !matchesMediaFile(props.entry.path, pathKind)) {
     props.entry.path = null;

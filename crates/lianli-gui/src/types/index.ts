@@ -335,6 +335,7 @@ export interface LcdConfig {
   brightness?: number | null;
   framing?: MediaFraming;
   theme3d?: Theme3dSettings | null;
+  theme3d_preferences?: Theme3dPreferences;
 }
 
 export interface Theme3dSlotConfig {
@@ -343,10 +344,33 @@ export interface Theme3dSlotConfig {
   bar_max: number | null;
 }
 
-export interface Theme3dSettings {
+export interface Theme3dVideoSettings {
   theme: string;
   slots: Theme3dSlotConfig[];
   lighting?: LightingTarget[];
+}
+
+export interface Theme3dSettings extends Theme3dVideoSettings {
+  sensor_mask?: Theme3dSensorMask;
+}
+
+export interface Theme3dSensorMask {
+  x: number;
+  y: number;
+  slots: Theme3dSlotConfig[];
+}
+
+export interface Theme3dPreset<T> {
+  name: string;
+  value: T;
+}
+
+export interface Theme3dPreferences {
+  videos: Theme3dVideoSettings[];
+  lighting_presets: Theme3dPreset<LightingTarget[]>[];
+  mask_presets: Theme3dPreset<Theme3dSensorMask>[];
+  saved_mask?: Theme3dSensorMask;
+  resume_mask: boolean;
 }
 
 export interface LightingTarget {

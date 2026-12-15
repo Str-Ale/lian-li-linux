@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import type { LightingTarget, RgbDeviceCapabilities, Theme3dSettings } from "@/types";
+import type { LcdConfig, LightingTarget, RgbDeviceCapabilities, Theme3dPreset, Theme3dSettings } from "@/types";
+import { preferences, validLighting } from "@/utils/theme3dPresets";
+import ThemePresets from "./ThemePresets.vue";
 import { useTranslate } from "@/i18n";
 import { useConfigStore } from "@/stores/config";
 import { useDevicesStore } from "@/stores/devices";
@@ -9,7 +11,7 @@ import { rgbDeviceLabels } from "@/utils/deviceNames";
 import { motherboardSyncEnabled, portsMerged, quickSyncControls } from "@/components/rgb/syncSettings";
 import NumberField from "@/components/common/NumberField.vue";
 
-const props = defineProps<{ settings: Theme3dSettings; available: boolean }>();
+const props = defineProps<{ settings: Theme3dSettings; available: boolean; presetEntry?: LcdConfig }>();
 const config = useConfigStore();
 const devices = useDevicesStore();
 const names = useDeviceNamesStore();
@@ -50,13 +52,28 @@ const rows = computed(() => {
   });
 });
 
+function canApply(targets: LightingTarget[]) {
+  return props.available && validLighting(targets)
+    && targets.every((target) => rows.value.some((row) => row.id === target.device_id && !row.reason));
+}
+
+function setTargets(targets: LightingTarget[]) {
+  props.settings.lighting = targets;
+  config.markDirty();
+}
+
+function savePresets(items: Theme3dPreset<LightingTarget[]>[]) {
+  if (!props.presetEntry) return;
+  preferences(props.presetEntry).lighting_presets = items;
+  config.markDirty();
+}
+
 function toggle(id: string, enabled: boolean) {
   const targets = (props.settings.lighting ?? []).filter((target) => target.device_id !== id);
   if (enabled) {
     targets.push({ device_id: id, position: "across", brightness: 65, delay_ms: 0, rotation: 0 });
   }
-  props.settings.lighting = targets;
-  config.markDirty();
+  setTargets(targets);
 }
 
 function update(target: LightingTarget | undefined, change: Partial<LightingTarget>) {
@@ -69,6 +86,12 @@ function update(target: LightingTarget | undefined, change: Partial<LightingTarg
 <template>
   <section class="lighting">
     <h4>{{ t("lcd.theme3d.lighting") }}</h4>
+    <p v-if="presetEntry" class="muted">{{ t("lcd.theme3d.presets.automatic") }}</p>
+    <ThemePresets v-if="presetEntry && available" :key="settings.theme"
+      :label="t('lcd.theme3d.presets.lighting')" :items="presetEntry.theme3d_preferences?.lighting_presets ?? []"
+      :current="settings.lighting ?? []" :can-apply="canApply" :unavailable="t('lcd.theme3d.presets.blocked')"
+      @apply="setTargets" @change="savePresets"
+    />
     <p class="muted">{{ t("lcd.theme3d.timingHint") }}</p>
     <p v-if="!available || !rows.length" class="muted">{{ t("lcd.theme3d.unavailable") }}</p>
     <div v-for="row in rows" :key="row.id" class="device">

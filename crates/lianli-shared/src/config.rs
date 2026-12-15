@@ -53,6 +53,8 @@ pub struct LcdConfig {
     pub framing: MediaFraming,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme3d: Option<crate::theme3d::Theme3dSettings>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme3d_preferences: Option<Box<crate::theme3d::Theme3dPreferences>>,
 }
 
 impl LcdConfig {
