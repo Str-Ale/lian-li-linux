@@ -33,26 +33,32 @@ planner and Hyprland rotation.
 > in desktop mode and was tested only on the Curve. Read the [hardware limits](docs/hs2-oled-curve.md#status)
 > and [disclaimer](DISCLAIMER.md) before trying the fork.
 
-<h2 align="center">Scarlet Oath · OLED themes and synchronized lighting</h2>
+<h2 align="center">Hanami &amp; Yūrei Fit · OLED themes and synchronized lighting</h2>
 
 <p align="center">
-  <a href="https://lianlinux.ezpztool.ch/"><img src="docs/screenshots/hs2-themes.jpg" width="960" alt="Open the HydroShift II OLED Curve gallery. Scarlet Oath under a blue moon above previews of Scarlet Oath, Sundiver and Counterflow."></a>
+  <a href="https://lianlinux.ezpztool.ch/#hanami"><img src="docs/screenshots/hanami.jpg" width="49%" alt="Watch Hanami. A Skyline R32 rests beneath cherry blossoms on the simulated OLED Curve."></a>
+  <a href="https://lianlinux.ezpztool.ch/#yurei-fit"><img src="docs/screenshots/yurei-fit.jpg" width="49%" alt="Watch Yūrei Fit. An RX-7 trails sparks above Tokyo on the simulated OLED Curve."></a>
 </p>
 
 <p align="center">
-  <strong><a href="https://github.com/Str-Ale/lian-li-linux/releases/tag/scarlet-oath-1">Get Scarlet Oath and RGB tracks</a></strong> ·
+  <strong><a href="https://github.com/Str-Ale/lianlinux-gallery/releases/tag/hanami-1">Get Hanami</a></strong> ·
+  <strong><a href="https://github.com/Str-Ale/lianlinux-gallery/releases/tag/yurei-fit-1">Get Yūrei Fit</a></strong> ·
   <a href="https://lianlinux.ezpztool.ch/#lighting">Watch RGB simulations</a> ·
   <a href="docs/hs2-oled-curve.md#3d-themes">Install themes</a> ·
   <a href="MEDIA-TERMS.md">Media terms</a>
 </p>
 
-In [Scarlet Oath](docs/hs2-oled-curve.md#scarlet-oath), a paper crane takes flight and the city turns red.
+Watch cherry petals cross the Skyline’s headlights in **Hanami**, or follow the RX-7 through four mountain bends in **Yūrei Fit**. Both packs include optional lighting. [Hanami · RX-7 Edition](https://github.com/Str-Ale/lianlinux-gallery/releases/tag/hanami-rx7-1) is also available as a standalone H.264 stream.
+
+In [Scarlet Oath](docs/hs2-oled-curve.md#scarlet-oath), a paper crane takes flight and the city turns red. [Download Scarlet Oath and its RGB tracks](https://github.com/Str-Ale/lian-li-linux/releases/tag/scarlet-oath-1).
 In [Sundiver](docs/hs2-oled-curve.md#sundiver), three ships cross four worlds in one continuous shot.
 Choose live readings or a clean Cinema view. [Counterflow](docs/hs2-oled-curve.md#counterflow) follows two currents through a rotating lattice.
 
 Optional [theme lighting](tools/hs2-theme-lighting/README.md) carries the film's colors onto the
 HydroShift II OLED Curve ring and compatible wired devices. Scarlet Oath Cinema ran on one
-unit with two SL-Infinity fan banks. Gallery readings and RGB previews are simulated. Both films contain flashes.
+unit with two SL-Infinity fan banks. Gallery readings and RGB previews are simulated. Yūrei Fit, Scarlet Oath and Sundiver contain flashes.
+
+The [gallery credits](https://github.com/Str-Ale/lianlinux-gallery#rights-and-credits) cover the adapted R32 by Blue3D and Dogan Ulus and the RX-7 by danok98.
 
 ## Desktop app
 
