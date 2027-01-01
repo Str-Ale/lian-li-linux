@@ -1,4 +1,4 @@
-use super::ServiceManager;
+use super::{runtime::TransferHealth, ServiceManager};
 use anyhow::{Context, Result};
 use lianli_devices::wireless::{WirelessFanType, V2_HID_PID, V2_HID_VID};
 use std::collections::{HashMap, HashSet};
@@ -13,6 +13,8 @@ use tracing::{info, warn};
 const DISCOVERY_GRACE: Duration = Duration::from_secs(10);
 const RETRY_DELAY: Duration = Duration::from_secs(30);
 const HEALTHY_PERIOD: Duration = Duration::from_secs(30);
+/// A group restarted for a silent display must run this long before it may be restarted again.
+const HEALTHY_PERIOD_AFTER_SILENCE: Duration = Duration::from_secs(300);
 const MAX_ATTEMPTS: u8 = 2;
 const MAX_TRACKED_GROUPS: usize = 64;
 const SETTLE_TIME: Duration = Duration::from_secs(6);
@@ -24,6 +26,7 @@ struct RecoveryState {
     last_attempt: Option<Instant>,
     attempts: u8,
     exhausted: bool,
+    silence_seen: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -35,6 +38,7 @@ enum Decision {
 
 enum Presence {
     Absent,
+    Silent,
     Partial,
     Complete,
 }
@@ -44,7 +48,12 @@ impl RecoveryState {
         match presence {
             Presence::Complete => {
                 self.missing_since = None;
-                if now.duration_since(*self.healthy_since.get_or_insert(now)) >= HEALTHY_PERIOD {
+                let period = if self.silence_seen {
+                    HEALTHY_PERIOD_AFTER_SILENCE
+                } else {
+                    HEALTHY_PERIOD
+                };
+                if now.duration_since(*self.healthy_since.get_or_insert(now)) >= period {
                     *self = Self::default();
                 }
                 return Decision::Wait;
@@ -54,13 +63,23 @@ impl RecoveryState {
                 self.missing_since = None;
                 return Decision::Wait;
             }
-            Presence::Absent => self.healthy_since = None,
+            Presence::Absent => {
+                self.healthy_since = None;
+                let since = *self.missing_since.get_or_insert(now);
+                if now.duration_since(since) < DISCOVERY_GRACE {
+                    return Decision::Wait;
+                }
+            }
+            // The failed recreations already served as the grace period.
+            Presence::Silent => {
+                self.healthy_since = None;
+                self.missing_since = None;
+                self.silence_seen = true;
+            }
         }
-        let since = *self.missing_since.get_or_insert(now);
-        if now.duration_since(since) < DISCOVERY_GRACE
-            || self
-                .last_attempt
-                .is_some_and(|last| now.duration_since(last) < RETRY_DELAY)
+        if self
+            .last_attempt
+            .is_some_and(|last| now.duration_since(last) < RETRY_DELAY)
         {
             return Decision::Wait;
         }
@@ -102,17 +121,32 @@ struct Group {
     lcd_pid: u16,
     expected: u8,
     members: HashSet<String>,
+    health: TransferHealth,
 }
 
 impl Group {
     fn presence(&self) -> Presence {
         if self.members.is_empty() {
             Presence::Absent
-        } else if self.members.len() == usize::from(self.expected) {
+        } else if self.health == TransferHealth::Silent {
+            Presence::Silent
+        } else if self.members.len() == usize::from(self.expected)
+            && self.health == TransferHealth::Running
+        {
             Presence::Complete
         } else {
             Presence::Partial
         }
+    }
+
+    fn note_health(&mut self, displays: &HashMap<String, TransferHealth>) {
+        self.health = self
+            .members
+            .iter()
+            .filter_map(|id| displays.get(id))
+            .copied()
+            .max()
+            .unwrap_or_default();
     }
 
     fn anchor(&self) -> (u16, u16) {
@@ -158,6 +192,7 @@ pub(super) struct LcdGroupRecovery {
     states: HashMap<String, RecoveryState>,
     job: Option<Job>,
     settling: Option<(Arc<Group>, Instant)>,
+    silent_without_group: HashSet<String>,
 }
 
 impl LcdGroupRecovery {
@@ -237,7 +272,14 @@ impl ServiceManager {
             return;
         }
         let wireless = self.wireless.devices();
-        let groups = self.lcd_recovery_groups(&wireless);
+        let mut groups = self.lcd_recovery_groups(&wireless);
+        let Some(displays) = self.display_transfer_health() else {
+            return;
+        };
+        for group in &mut groups {
+            group.note_health(&displays);
+        }
+        self.warn_silent_without_group(&groups, &displays);
         let now = Instant::now();
         // A receiver disappearing and returning does not prove its displays recovered.
         self.lcd_group_recovery.states.retain(|id, state| {
@@ -250,14 +292,19 @@ impl ServiceManager {
         });
         for group in groups {
             let states = &mut self.lcd_group_recovery.states;
+            let silent = matches!(group.presence(), Presence::Silent);
             if !states.contains_key(&group.id)
-                && (!group.members.is_empty() || states.len() >= MAX_TRACKED_GROUPS)
+                && ((!group.members.is_empty() && !silent) || states.len() >= MAX_TRACKED_GROUPS)
             {
                 continue;
             }
             let state = states.entry(group.id.clone()).or_default();
             match state.observe(now, group.presence()) {
                 Decision::Wait => continue,
+                Decision::Exhausted if silent => {
+                    warn!(device_id = %group.id, "A display in this LCD group still does not answer after two restarts; power-cycle the group");
+                    continue;
+                }
                 Decision::Exhausted => {
                     warn!(device_id = %group.id, "LCD group is still absent after two recovery attempts; check USB/power connections and power-cycle the group");
                     continue;
@@ -270,16 +317,19 @@ impl ServiceManager {
             {
                 continue;
             }
-            let Some(targets) = self.targets.try_lock_for(Duration::from_millis(50)) else {
-                continue;
-            };
-            if targets
-                .values()
-                .any(|target| group.owns_target(&target.device_identity))
-            {
-                continue;
+            if silent {
+                warn!(device_id = %group.id, "A display in this LCD group stopped answering while attached; restarting the group");
+            } else {
+                let Some(targets) = self.targets.try_lock_for(Duration::from_millis(50)) else {
+                    continue;
+                };
+                if targets
+                    .values()
+                    .any(|target| group.owns_target(&target.device_identity))
+                {
+                    continue;
+                }
             }
-            drop(targets);
             state.attempted(now);
             let stop = Arc::new(AtomicBool::new(false));
             let worker_stop = Arc::clone(&stop);
@@ -295,7 +345,7 @@ impl ServiceManager {
                     {
                         return Ok(false);
                     }
-                    if !group_still_missing(&probe, hid_backend)? {
+                    if !silent && !group_still_missing(&probe, hid_backend)? {
                         return Ok(false);
                     }
                     if worker_stop.load(Ordering::Acquire) || lianli_transport::usb::shutting_down()
@@ -323,6 +373,52 @@ impl ServiceManager {
                 }
             }
             break;
+        }
+    }
+
+    /// `None` when the display list is busy, so the caller can ask again next poll.
+    fn display_transfer_health(&self) -> Option<HashMap<String, TransferHealth>> {
+        let mut displays: HashMap<_, _> = self
+            .lcd_transfer_recovery
+            .iter()
+            .map(|(id, recovery)| {
+                (
+                    id.clone(),
+                    recovery.health().max(TransferHealth::Recovering),
+                )
+            })
+            .collect();
+        let targets = self.targets.try_lock_for(Duration::from_millis(50))?;
+        for target in targets.values() {
+            let health = displays.entry(target.device_identity.clone()).or_default();
+            *health = (*health).max(target.transfer_health());
+        }
+        Some(displays)
+    }
+
+    fn warn_silent_without_group(
+        &mut self,
+        groups: &[Group],
+        displays: &HashMap<String, TransferHealth>,
+    ) {
+        let reported = &mut self.lcd_group_recovery.silent_without_group;
+        reported.retain(|id| {
+            displays
+                .get(id)
+                .is_some_and(|health| *health != TransferHealth::Running)
+        });
+        for display in &self.registry.cached_usb_devices {
+            let id = &display.device_id;
+            if matches!(
+                display.family,
+                lianli_shared::device_id::DeviceFamily::SlInfFlexLcd
+                    | lianli_shared::device_id::DeviceFamily::TlFlexLcd
+            ) && displays.get(id) == Some(&TransferHealth::Silent)
+                && !groups.iter().any(|group| group.members.contains(id))
+                && reported.insert(id.clone())
+            {
+                warn!(device_id = %id, "This display stopped answering while attached, and no controller is known that can restart it");
+            }
         }
     }
 
@@ -357,6 +453,7 @@ impl ServiceManager {
                 lcd_pid,
                 expected,
                 members: HashSet::new(),
+                health: TransferHealth::Running,
             });
         }
         for device in wireless {
@@ -391,6 +488,7 @@ impl ServiceManager {
                 lcd_pid,
                 expected,
                 members: HashSet::new(),
+                health: TransferHealth::Running,
             });
         }
         let ambiguous: HashSet<_> = groups
@@ -473,7 +571,7 @@ fn group_still_missing(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Presence::{Absent, Complete, Partial};
+    use Presence::{Absent, Complete, Partial, Silent};
 
     fn flex_group() -> Group {
         Group {
@@ -483,7 +581,83 @@ mod tests {
             lcd_pid: 0xa018,
             expected: 3,
             members: HashSet::new(),
+            health: TransferHealth::Running,
         }
+    }
+
+    #[test]
+    fn attached_display_that_stays_silent_restarts_the_group_twice_at_most() {
+        let now = Instant::now();
+        let mut state = RecoveryState::default();
+        assert_eq!(state.observe(now, Silent), Decision::Reboot);
+        state.attempted(now);
+        assert_eq!(
+            state.observe(now + Duration::from_secs(8), Absent),
+            Decision::Wait
+        );
+        assert_eq!(
+            state.observe(now + RETRY_DELAY - Duration::from_millis(1), Silent),
+            Decision::Wait
+        );
+        let second = now + RETRY_DELAY;
+        assert_eq!(state.observe(second, Silent), Decision::Reboot);
+        state.attempted(second);
+        assert_eq!(
+            state.observe(second + RETRY_DELAY, Silent),
+            Decision::Exhausted
+        );
+        assert_eq!(
+            state.observe(second + RETRY_DELAY * 100, Silent),
+            Decision::Wait
+        );
+    }
+
+    #[test]
+    fn group_rearms_only_after_every_display_runs_again() {
+        let now = Instant::now();
+        let mut state = RecoveryState::default();
+        state.attempted(now);
+        state.attempted(now + RETRY_DELAY);
+        let mut group = flex_group();
+        group.members = ["1", "2", "3"]
+            .map(|port| format!("hid:1cbe:a018:3-2.7.{port}"))
+            .into();
+        let retrying = HashMap::from([(
+            "hid:1cbe:a018:3-2.7.2".to_string(),
+            TransferHealth::Recovering,
+        )]);
+        group.note_health(&retrying);
+        let mut at = now + RETRY_DELAY * 2;
+        for _ in 0..3 {
+            assert_eq!(state.observe(at, group.presence()), Decision::Wait);
+            at += HEALTHY_PERIOD;
+        }
+        group.health = TransferHealth::Silent;
+        assert_eq!(state.observe(at, group.presence()), Decision::Exhausted);
+
+        let frozen = HashMap::from([
+            ("hid:1cbe:a018:3-2.7.3".to_string(), TransferHealth::Silent),
+            ("hid:1cbe:a018:3-2.8.1".to_string(), TransferHealth::Silent),
+        ]);
+        group.note_health(&HashMap::new());
+        state.observe(at, group.presence());
+        state.observe(at + HEALTHY_PERIOD * 2, group.presence());
+        group.note_health(&frozen);
+        at += HEALTHY_PERIOD * 2;
+        assert_eq!(state.observe(at, group.presence()), Decision::Wait);
+
+        group.note_health(&HashMap::new());
+        state.observe(at, group.presence());
+        at += HEALTHY_PERIOD_AFTER_SILENCE;
+        state.observe(at, group.presence());
+        group.note_health(&frozen);
+        assert_eq!(state.observe(at, group.presence()), Decision::Reboot);
+        group.members.clear();
+        group.note_health(&HashMap::from([(
+            "hid:1cbe:a018:3-2.7.3".to_string(),
+            TransferHealth::Silent,
+        )]));
+        assert!(matches!(group.presence(), Absent));
     }
 
     #[test]
@@ -634,6 +808,7 @@ mod tests {
             }),
             settling: None,
             states: HashMap::new(),
+            silent_without_group: HashSet::new(),
         };
         let check = |recovery: &LcdGroupRecovery| {
             assert!(recovery.blocks(&group.id));
@@ -681,6 +856,7 @@ mod tests {
             }),
             settling: None,
             states: HashMap::new(),
+            silent_without_group: HashSet::new(),
         };
         recovery.stop();
         assert!(stop.load(Ordering::Acquire));

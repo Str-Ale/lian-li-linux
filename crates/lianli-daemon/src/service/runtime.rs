@@ -1240,6 +1240,16 @@ const TRANSFER_RECOVERY_ATTEMPTS: u32 = 5;
 const SLOW_DISPLAY_ATTEMPTS: u32 = 5;
 const SLOW_DISPLAY_RETRY: Duration = Duration::from_secs(60);
 const TRANSFER_RECOVERY_HEALTHY_RESET: Duration = Duration::from_secs(300);
+/// A display that fails again after two recoveries is not having a passing fault.
+const SILENT_DISPLAY_ATTEMPTS: u32 = 3;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum TransferHealth {
+    #[default]
+    Running,
+    Recovering,
+    Silent,
+}
 
 /// Recreation budget for a WinUSB LCD whose packet transfer was interrupted.
 /// It outlives the target it belongs to, so the replacement continues the backoff.
@@ -1282,6 +1292,16 @@ impl TransferRecovery {
     pub(super) fn expired(&self, now: Instant) -> bool {
         self.last_failure
             .is_none_or(|at| now.saturating_duration_since(at) > TRANSFER_RECOVERY_HEALTHY_RESET)
+    }
+
+    pub(super) fn health(&self) -> TransferHealth {
+        if !self.pending {
+            TransferHealth::Running
+        } else if self.attempts >= SILENT_DISPLAY_ATTEMPTS {
+            TransferHealth::Silent
+        } else {
+            TransferHealth::Recovering
+        }
     }
 
     fn schedule_isolated(&mut self, now: Instant) -> Option<(u32, Duration)> {
@@ -2078,6 +2098,14 @@ impl ActiveTarget {
             )
         });
         self.removal_event(error)
+    }
+
+    pub(super) fn transfer_health(&self) -> TransferHealth {
+        if self.isolated_address.is_some() {
+            self.transfer_recovery.health()
+        } else {
+            TransferHealth::Running
+        }
     }
 
     /// The budget a replacement must continue, if any recreation has been spent.
@@ -3155,6 +3183,33 @@ mod tests {
         assert!(!recovery.ready_to_open(17, now));
         assert!(recovery.retry_now(now));
         assert!(recovery.ready_to_open(17, now));
+    }
+
+    #[test]
+    fn display_counts_as_silent_once_two_recoveries_failed_and_until_it_runs_again() {
+        let mut now = Instant::now();
+        let mut recovery = TransferRecovery::default();
+        assert_eq!(recovery.health(), TransferHealth::Running);
+        for expected in [TransferHealth::Recovering, TransferHealth::Recovering] {
+            let (_, delay) = recovery.open_failed(12, now).unwrap();
+            assert_eq!(recovery.health(), expected);
+            now += delay;
+            assert!(recovery.ready_to_open(12, now));
+        }
+        recovery.open_failed(12, now);
+        assert_eq!(recovery.health(), TransferHealth::Silent);
+
+        let mut running = recovery.for_replacement();
+        assert_eq!(running.health(), TransferHealth::Running);
+        running.schedule(now + Duration::from_secs(60));
+        assert_eq!(running.health(), TransferHealth::Silent);
+        let mut later = TransferRecovery {
+            pending: false,
+            due: None,
+            ..running
+        };
+        later.schedule(now + TRANSFER_RECOVERY_HEALTHY_RESET * 2);
+        assert_eq!(later.health(), TransferHealth::Recovering);
     }
 
     #[test]
