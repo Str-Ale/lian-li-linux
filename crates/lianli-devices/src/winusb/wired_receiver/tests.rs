@@ -26,6 +26,38 @@ fn receiver_responses_cannot_read_zero_filled_missing_fields() {
 }
 
 #[test]
+fn flex_lcd_open_needs_a_complete_get_info_with_a_real_fan_count() {
+    use super::{decode_status, initial_status, CMD_GET_INFO};
+    for pid in [0x0102, 0x0104] {
+        let mut reply = [0; 42];
+        reply[20] = 3;
+        assert!(initial_status(pid, decode_status(pid, &reply)).is_err());
+        reply[0] = CMD_GET_INFO;
+        assert!(initial_status(pid, decode_status(pid, &reply[..41])).is_err());
+        for count in [0, 5, 10, 15, 255] {
+            reply[20] = count;
+            assert!(initial_status(pid, decode_status(pid, &reply)).is_err());
+        }
+        for count in [1, 4, 11, 14] {
+            reply[20] = count;
+            let status = initial_status(pid, decode_status(pid, &reply))
+                .unwrap()
+                .unwrap();
+            assert_eq!(status.fan_count, count % 10);
+            assert_eq!(status.is_inf_right_attach, count >= 10);
+        }
+    }
+    for pid in [0x0101, 0x0103, 0x0105, 0x0106, 0x0107] {
+        assert!(initial_status(pid, decode_status(pid, &[]))
+            .unwrap()
+            .is_none());
+        let mut reply = [0; 42];
+        reply[0] = CMD_GET_INFO;
+        assert_eq!(decode_status(pid, &reply).unwrap().fan_count, 0);
+    }
+}
+
+#[test]
 fn accepts_expected_command() {
     assert!(validate_rgb_ack(&[0x18], 0x18).is_ok());
 }

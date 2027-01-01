@@ -1,5 +1,7 @@
 use super::overlay::{send_overlay_packets, OverlaySlot};
-use super::playback::{LcdRediscoveryRequired, LcdTransferInterrupted, PlaybackState};
+use super::playback::{
+    LcdPlaybackStalled, LcdRediscoveryRequired, LcdTransferInterrupted, PlaybackState,
+};
 use super::ring::{RingDelivery, RingKey};
 use crate::crypto::{
     PacketBuilder, CMD_FRAME_RATE, CMD_GET_H2_PARAMS, CMD_PUSH_PNG, CMD_PUSH_RGB_DATA,
@@ -843,6 +845,27 @@ impl WinUsbLcdCore {
         read_timeout: Duration,
         stop_play_supported: bool,
     ) -> Result<Self> {
+        Self::open_with_cancel(
+            device,
+            screen,
+            name,
+            write_timeout,
+            read_timeout,
+            stop_play_supported,
+            || false,
+        )
+    }
+
+    pub(crate) fn open_with_cancel(
+        device: Device<UsbContext>,
+        screen: ScreenInfo,
+        name: &str,
+        write_timeout: Duration,
+        read_timeout: Duration,
+        stop_play_supported: bool,
+        cancelled: impl Fn() -> bool,
+    ) -> Result<Self> {
+        anyhow::ensure!(!cancelled(), "LCD open cancelled");
         let bus = device.bus_number();
         let address = device.address();
         let desc = device
@@ -870,7 +893,7 @@ impl WinUsbLcdCore {
 
         let mut transport = RusbBulk::open_device(device.clone()).context("opening WinUSB LCD")?;
         transport
-            .detach_and_configure(name)
+            .detach_and_configure_with_cancel(name, cancelled)
             .context("configuring WinUSB LCD")?;
         let drained = drain_stale_replies(&transport);
         if drained > 0 {
@@ -1154,17 +1177,17 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
     }
 
     pub(crate) fn read_firmware(&mut self) {
+        if let Err(error) = self.read_firmware_checked() {
+            warn!("{error:#}");
+        }
+    }
+
+    pub(crate) fn read_firmware_checked(&mut self) -> Result<()> {
         let ver = self.builder.get_ver_header_winusb();
-        let response = match self.exchange(&ver, "GetVer") {
-            Ok(response) => {
-                self.note_write_success();
-                response
-            }
-            Err(e) => {
-                warn!("GetVer write failed: {e}");
-                None
-            }
-        };
+        let response = self
+            .exchange(&ver, "GetVer")
+            .context("GetVer write failed")?;
+        self.note_write_success();
         if let Some(resp) = response {
             let fw_bytes = resp.get(8..40.min(resp.len())).unwrap_or_default();
             let end = fw_bytes
@@ -1177,6 +1200,7 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
                 self.firmware = Some(fw_str);
             }
         }
+        Ok(())
     }
 
     pub(crate) fn query_h264_block(&mut self) {
@@ -1366,6 +1390,16 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
         for attempt in 0..3u32 {
             match self.send_frame(frame) {
                 Ok(()) => return Ok(()),
+                // The frame write already retried once. Repeating that can outlast the sender deadline.
+                Err(e)
+                    if isolated_screen(&self.screen)
+                        && (resendable_write_error(&e)
+                            || lost_lcd_handle(&e)
+                            || e.is::<LcdTransferInterrupted>()
+                            || lianli_transport::usb::shutting_down()) =>
+                {
+                    return Err(e)
+                }
                 Err(e) if attempt < 2 => {
                     warn!(
                         "Frame send failed (attempt {}): {e}, reinitializing",
@@ -1414,26 +1448,40 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
     }
 
     /// Late overlay acks can queue ahead of the QueryBlock reply.
-    fn query_buffer_level(&mut self) -> Option<u8> {
+    fn query_buffer_level(&mut self) -> Result<Option<u8>, TransportError> {
         let header = self.builder.query_buffer_level_header_winusb();
         let mut reply = [0u8; 512];
         let bulk = self.transport.lock();
-        bulk.write_full(&header, self.write_timeout).ok()?;
-        let mut level = None;
+        bulk.write_full(&header, self.write_timeout)?;
+        let mut level = Ok(None);
         for _ in 0..3 {
             match bulk.read(&mut reply, self.read_timeout) {
                 Ok(n) if n > 0 => {
                     if is_overlay_ack(&reply[..n]) {
                         continue;
                     }
-                    level = buffer_level(&reply[..n]);
+                    level = Ok(buffer_level(&reply[..n]));
                     break;
                 }
-                _ => break,
+                Ok(_) => break,
+                Err(error) => {
+                    level = Err(error);
+                    break;
+                }
             }
         }
         bulk.read_flush();
         level
+    }
+
+    fn playback_buffer_level(&mut self) -> Result<Option<u8>> {
+        match self.query_buffer_level() {
+            Ok(level) => Ok(level),
+            Err(error) if isolated_screen(&self.screen) => {
+                Err(error).context("querying LCD buffer level")
+            }
+            Err(_) => Ok(None),
+        }
     }
 
     fn local_player_running(&mut self) -> Option<bool> {
@@ -1458,16 +1506,17 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
         while self.local_player_running() == Some(true) && waiting(stop) {
             std::thread::sleep(WAIT_BUFFER_POLL);
         }
-        let mut level = self.query_buffer_level();
+        let mut level = self.query_buffer_level().ok().flatten();
         while level.is_some_and(|level| level > 0) && waiting(stop) {
             std::thread::sleep(WAIT_BUFFER_POLL);
-            level = self.query_buffer_level();
+            level = self.query_buffer_level().ok().flatten();
         }
         level
     }
 
     /// Poll QueryBlock at the vendor cadence, with a total wait bound.
     /// Returns the last observed level; callers must check the threshold.
+    /// Propagates interrupted overlays and transport failures on isolated panels.
     pub(crate) fn wait_buffer(
         &mut self,
         threshold: u8,
@@ -1487,7 +1536,7 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
                 return Ok(last);
             }
             iter += 1;
-            match self.query_buffer_level() {
+            match self.playback_buffer_level()? {
                 Some(level) if level <= threshold => return Ok(Some(level)),
                 Some(level) => {
                     last = Some(level);
@@ -1734,18 +1783,16 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
         if let Some(transferred) = &self.h264_transferred {
             transferred.store(true, Ordering::Release);
         }
-        let mut level = resp
-            .as_deref()
-            .and_then(buffer_level)
-            .or_else(|| self.query_buffer_level())
+        let feedback = match resp.as_deref().and_then(buffer_level) {
+            Some(level) => Some(level),
+            None => self.playback_buffer_level()?,
+        };
+        let mut level = feedback
             .context("LCD buffer feedback unavailable or truncated; stopping H.264 playback")
             .map_err(|error| tag_unless_stopped(error, stop))?;
         if level > 3 {
-            level = self
-                .wait_buffer(2, Some(stop))?
-                .filter(|level| *level <= 2)
-                .context("LCD buffer did not drain; stopping H.264 playback")
-                .map_err(|error| tag_unless_stopped(error, stop))?;
+            let waited = self.wait_buffer(2, Some(stop))?;
+            level = drained_level(waited, stop)?;
         }
         self.flush_pending_control(Some(level));
         self.flush_overlay(stop)?;
@@ -2050,6 +2097,29 @@ impl<B: LcdBulk> WinUsbLcdCore<B> {
     }
 }
 
+fn isolated_screen(screen: &ScreenInfo) -> bool {
+    matches!(
+        *screen,
+        ScreenInfo::HYDROSHIFT2_OLED_CURVE | ScreenInfo::FLEX_LCD
+    )
+}
+
+pub(super) fn isolated_transfer_error(
+    screen: &ScreenInfo,
+    error: anyhow::Error,
+    stop: Option<&AtomicBool>,
+) -> anyhow::Error {
+    if isolated_screen(screen)
+        && !error.is::<LcdTransferInterrupted>()
+        && !stop.is_some_and(|flag| flag.load(Ordering::Acquire))
+        && resendable_write_error(&error)
+    {
+        tag_interrupted(error)
+    } else {
+        error
+    }
+}
+
 fn device_unplugged(error: &anyhow::Error) -> bool {
     matches!(
         error.downcast_ref::<lianli_transport::TransportError>(),
@@ -2065,6 +2135,20 @@ pub fn lost_lcd_handle(error: &anyhow::Error) -> bool {
 /// An unplugged device takes the detach path, and shutdown recreates nothing.
 fn wedges_the_lcd(error: &anyhow::Error) -> bool {
     !lianli_transport::usb::shutting_down() && !device_unplugged(error)
+}
+
+fn drained_level(level: Option<u8>, stop: &AtomicBool) -> Result<u8> {
+    level
+        .filter(|level| *level <= 2)
+        .context("LCD buffer did not drain; stopping H.264 playback")
+        .map_err(|error| tag_unless_stopped(error, stop))
+        .map_err(|error| {
+            if level.is_some() && error.is::<LcdTransferInterrupted>() {
+                error.context(LcdPlaybackStalled)
+            } else {
+                error
+            }
+        })
 }
 
 fn tag_unless_stopped(error: anyhow::Error, stop: &AtomicBool) -> anyhow::Error {
@@ -2433,6 +2517,53 @@ mod file_stream_tests {
     }
 
     #[test]
+    fn isolated_recovery_classifies_usb_stalls_but_not_cancellation_or_media_errors() {
+        let cancelled = AtomicBool::new(true);
+        for screen in [ScreenInfo::HYDROSHIFT2_OLED_CURVE, ScreenInfo::FLEX_LCD] {
+            for cause in [rusb::Error::Timeout, rusb::Error::Io, rusb::Error::Pipe] {
+                let failure = || {
+                    anyhow::Error::from(TransportError::Usb(cause)).context("setting frame rate")
+                };
+                let error = isolated_transfer_error(&screen, failure(), None);
+                assert!(error.is::<LcdTransferInterrupted>());
+                assert!(
+                    matches!(error.downcast_ref::<TransportError>(), Some(TransportError::Usb(e)) if *e == cause)
+                );
+                assert!(
+                    !isolated_transfer_error(&screen, failure(), Some(&cancelled))
+                        .is::<LcdTransferInterrupted>()
+                );
+            }
+            let unplugged = isolated_transfer_error(
+                &screen,
+                TransportError::Usb(rusb::Error::NoDevice).into(),
+                None,
+            );
+            assert!(lost_lcd_handle(&unplugged));
+            assert!(!unplugged.is::<LcdTransferInterrupted>());
+            for error in [
+                anyhow::Error::from(TransportError::Usb(rusb::Error::Interrupted)),
+                anyhow::Error::from(std::io::Error::from(std::io::ErrorKind::TimedOut)),
+                anyhow::anyhow!("LCD buffer did not drain"),
+            ] {
+                assert!(
+                    !isolated_transfer_error(&screen, error, None).is::<LcdTransferInterrupted>()
+                );
+            }
+        }
+        for screen in [
+            ScreenInfo::HYDROSHIFT2,
+            ScreenInfo::UNIVERSAL_SCREEN,
+            ScreenInfo::VISION_9P2,
+        ] {
+            assert!(
+                !isolated_transfer_error(&screen, TransportError::Timeout.into(), None)
+                    .is::<LcdTransferInterrupted>()
+            );
+        }
+    }
+
+    #[test]
     fn unplugged_device_is_not_reported_as_an_interrupted_transfer() {
         use lianli_transport::TransportError;
         let tagged = |error: TransportError| {
@@ -2632,6 +2763,7 @@ mod overlay_interruption_tests {
     struct Panel {
         levels: RefCell<VecDeque<u8>>,
         hide_failures: Cell<u8>,
+        timeout_on: Option<u8>,
         push_png: PushPng,
         replies: RefCell<VecDeque<[u8; 9]>>,
         received: RefCell<Vec<&'static str>>,
@@ -2642,6 +2774,7 @@ mod overlay_interruption_tests {
             Self {
                 levels: RefCell::new(levels.into_iter().collect()),
                 hide_failures: Cell::new(0),
+                timeout_on: None,
                 push_png,
                 replies: RefCell::default(),
                 received: RefCell::default(),
@@ -2681,7 +2814,10 @@ mod overlay_interruption_tests {
         }
 
         fn clear_halt(&self, _: u8) -> Result<(), TransportError> {
-            assert_eq!(self.received.borrow().last(), Some(&"SetHideShowFrames"));
+            assert!(matches!(
+                self.received.borrow().last().copied(),
+                Some("SetHideShowFrames" | "PushPng" | "PushJpg")
+            ));
             Ok(())
         }
 
@@ -2703,8 +2839,15 @@ mod overlay_interruption_tests {
                 CMD_QUERY_BLOCK => "QueryBlock",
                 CMD_GET_H2_PARAMS => "GetH2Params",
                 CMD_STOP_PLAY => "StopPlay",
+                CMD_FRAME_RATE => "FrameRate",
+                crate::crypto::CMD_GET_VER => "GetVer",
+                CMD_PUSH_PNG => "PushPng",
+                crate::crypto::CMD_PUSH_JPG => "PushJpg",
                 other => panic!("unexpected LCD command {other:#04x}"),
             });
+            if self.timeout_on == Some(command) {
+                return Err(rusb::Error::Timeout.into());
+            }
             if command == CMD_HIDE_SHOW_FRAMES && self.hide_failures.get() != 0 {
                 self.hide_failures.set(self.hide_failures.get() - 1);
                 return Err(rusb::Error::Timeout.into());
@@ -2766,6 +2909,97 @@ mod overlay_interruption_tests {
             Duration::from_millis(200),
             true,
         )
+    }
+
+    #[test]
+    fn only_a_panel_that_answers_without_draining_counts_as_stalled_playback() {
+        for (level, cancelled, interrupted, stalled) in [
+            (Some(5), false, true, true),
+            (None, false, true, false),
+            (Some(5), true, false, false),
+            (None, true, false, false),
+        ] {
+            let error = drained_level(level, &AtomicBool::new(cancelled)).unwrap_err();
+            assert_eq!(error.is::<LcdTransferInterrupted>(), interrupted);
+            assert_eq!(error.is::<LcdPlaybackStalled>(), stalled, "{error:#}");
+        }
+        assert_eq!(drained_level(Some(2), &AtomicBool::new(false)).unwrap(), 2);
+    }
+
+    #[test]
+    fn flex_get_ver_and_layer_reset_timeouts_reach_recovery() {
+        for command in [
+            crate::crypto::CMD_GET_VER,
+            CMD_PUSH_PNG,
+            crate::crypto::CMD_PUSH_JPG,
+        ] {
+            let mut panel = Panel::new([], PushPng::SentNothing);
+            panel.timeout_on = Some(command);
+            let mut core = test_core(panel);
+            core.screen = ScreenInfo::FLEX_LCD;
+            let result = core
+                .read_firmware_checked()
+                .and_then(|()| core.open_flex_layers());
+            let error = isolated_transfer_error(&core.screen, result.unwrap_err(), None);
+            assert!(error.is::<LcdTransferInterrupted>());
+            assert!(matches!(
+                error.downcast_ref::<TransportError>(),
+                Some(TransportError::Usb(rusb::Error::Timeout))
+            ));
+            assert!(
+                format!("{error:#}").contains(if command == crate::crypto::CMD_GET_VER {
+                    "GetVer write failed"
+                } else {
+                    "writing Flex layer reset"
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn isolated_setup_and_buffer_timeouts_retain_the_usb_error_for_recovery() {
+        let stop = AtomicBool::new(false);
+        for screen in [ScreenInfo::HYDROSHIFT2_OLED_CURVE, ScreenInfo::FLEX_LCD] {
+            let mut panel = Panel::new([], PushPng::SentNothing);
+            panel.timeout_on = Some(CMD_FRAME_RATE);
+            let mut setup = test_core(panel);
+            setup.playback = PlaybackState::Stopped;
+            let mut missing = test_core(Panel::new([], PushPng::SentNothing));
+            let mut full = test_core(Panel::new([4], PushPng::SentNothing));
+            setup.screen = screen;
+            missing.screen = screen;
+            full.screen = screen;
+            for result in [
+                setup.apply_stream_fps(30.0),
+                missing.send_h264_chunk(&[0; 4], false, 1, 0, &stop),
+                full.send_h264_chunk(&[0; 4], false, 1, 0, &stop),
+            ] {
+                let error = isolated_transfer_error(&screen, result.unwrap_err(), Some(&stop));
+                assert!(error.is::<LcdTransferInterrupted>(), "{error:#}");
+                assert!(matches!(
+                    error.downcast_ref::<TransportError>(),
+                    Some(TransportError::Usb(rusb::Error::Timeout))
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn isolated_verified_frames_defer_to_recreation_after_the_inner_write_retry() {
+        for (screen, command, writes) in [
+            (ScreenInfo::HYDROSHIFT2_OLED_CURVE, CMD_PUSH_PNG, 2),
+            (ScreenInfo::FLEX_LCD, crate::crypto::CMD_PUSH_JPG, 2),
+            (ScreenInfo::HYDROSHIFT2, crate::crypto::CMD_PUSH_JPG, 6),
+        ] {
+            let mut panel = Panel::new([], PushPng::SentNothing);
+            panel.timeout_on = Some(command);
+            let mut core = test_core(panel);
+            core.screen = screen;
+            core.playback = PlaybackState::Stopped;
+            let error = core.send_frame_verified(&[0; 4]).unwrap_err();
+            assert!(resendable_write_error(&error), "{error:#}");
+            assert_eq!(core.transport.lock().received().len(), writes);
+        }
     }
 
     #[test]

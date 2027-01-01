@@ -9,3 +9,4 @@ pub(crate) mod cooling;
 mod failure_log;
 pub mod fan;
 pub mod rgb;
+mod wired_writer;

@@ -73,6 +73,9 @@ export default {
   },
   configCard: {
     screenSection: "Screen",
+    retryDisplay: "Retry this display",
+    retryDisplayTitle: "If the picture freezes, reconnect only this display and restart its saved media.",
+    retryScheduled: "Display retry scheduled. Check the screen for playback.",
     contentSection: "Content",
     renameTitle: "Rename this screen",
     unsaved: "Unsaved changes",

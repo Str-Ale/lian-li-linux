@@ -75,6 +75,9 @@ const messages: typeof en = {
   },
   configCard: {
     screenSection: "屏幕",
+    retryDisplay: "重试此屏幕",
+    retryDisplayTitle: "如果画面卡住，仅重新连接此屏幕并重新播放已保存的素材。",
+    retryScheduled: "已安排重试。请查看屏幕是否恢复播放。",
     contentSection: "内容",
     renameTitle: "重命名此屏幕",
     unsaved: "有未保存的更改",

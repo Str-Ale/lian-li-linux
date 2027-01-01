@@ -19,7 +19,13 @@ impl ServiceManager {
         self.display_switch.take();
         lianli_transport::usb::SHUTTING_DOWN.store(true, std::sync::atomic::Ordering::Relaxed);
         self.wireless_recovery.cancel();
+        self.registry.telemetry.stop();
         self.lcd_group_recovery.stop();
+        let turn_off_lcds = self
+            .config
+            .as_ref()
+            .is_none_or(|config| config.turn_off_lcds_on_shutdown);
+        self.display_recovery.stop(turn_off_lcds);
 
         // The direct-color writer shares this stop flag and is joined below.
         self.openrgb
@@ -41,10 +47,6 @@ impl ServiceManager {
         self.desktop_displays.shutdown();
         mark("desktop_displays", t0);
 
-        let turn_off_lcds = self
-            .config
-            .as_ref()
-            .is_none_or(|config| config.turn_off_lcds_on_shutdown);
         let mut targets = std::mem::take(&mut *self.targets.lock());
         for target in targets.values_mut() {
             if let Err(e) = target.shutdown(

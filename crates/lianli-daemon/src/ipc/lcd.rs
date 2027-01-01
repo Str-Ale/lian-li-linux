@@ -112,6 +112,54 @@ pub fn cancel_startup_image(state: &SharedState, id: u64) -> IpcResponse {
     IpcResponse::ok(serde_json::json!({"cancel_requested": true}))
 }
 
+pub(crate) fn hs2_retry_unavailable() -> anyhow::Error {
+    UiError::new(
+        UiMessage::new("daemon.recovery.hs2Unavailable"),
+        "Select a connected HydroShift II OLED Curve display with saved media in LCD mode.",
+    )
+    .into()
+}
+
+pub(crate) fn hs2_retry_busy() -> anyhow::Error {
+    UiError::new(
+        UiMessage::new("daemon.recovery.hs2Busy"),
+        "The display or daemon is busy. Wait a moment and try again.",
+    )
+    .into()
+}
+
+pub(super) fn retry_hs2_display(
+    state: &SharedState,
+    tx: &EventSender,
+    device_id: String,
+) -> IpcResponse {
+    if !state.lock().devices.iter().any(|device| {
+        device.device_id == device_id
+            && device.family == lianli_shared::device_id::DeviceFamily::HydroShift2OledCurveLcd
+    }) {
+        return IpcResponse::from_error(&hs2_retry_unavailable());
+    }
+    let (reply, received) = std::sync::mpsc::sync_channel(1);
+    if tx
+        .send(DaemonEvent::RetryHs2Display {
+            device_id,
+            deadline: Instant::now() + Duration::from_secs(2),
+            reply,
+        })
+        .is_err()
+    {
+        return super::service_unavailable();
+    }
+    match received.recv_timeout(Duration::from_secs(3)) {
+        Ok(Ok(())) => IpcResponse::ok(serde_json::json!({"accepted": true})),
+        Ok(Err(error)) => IpcResponse::from_error(&error),
+        Err(_) => IpcResponse::error_ui(
+            "Could not confirm the display retry. Check the display before trying again.",
+            UiMessage::new("daemon.recovery.hs2Unconfirmed"),
+        ),
+    }
+}
+
 pub fn retry_desktop(
     state: &SharedState,
     tx: &EventSender,
@@ -181,8 +229,19 @@ pub fn switch_display_mode(state: &SharedState, tx: EventSender, device_id: Stri
         }
         Some(f) if f.supports_display_mode_switch() => {
             tracing::info!("Desktop mode switch requested for {device_id}");
-            if tx.send(DaemonEvent::DisplaySwitch { device_id }).is_err() {
+            let (reply, received) = std::sync::mpsc::sync_channel(1);
+            if tx
+                .send(DaemonEvent::DisplaySwitch {
+                    device_id,
+                    deadline: Instant::now() + Duration::from_secs(2),
+                    reply,
+                })
+                .is_err()
+            {
                 return mode_switch_not_queued();
+            }
+            if !matches!(received.recv_timeout(Duration::from_secs(3)), Ok(true)) {
+                return IpcResponse::from_error(&hs2_retry_busy());
             }
             IpcResponse::ok(serde_json::json!({
                 "accepted": true,
@@ -561,6 +620,113 @@ mod tests {
             assert!(state.startup_image.is_none());
             assert!(state.startup_image_cancel.is_none());
         }
+    }
+
+    #[test]
+    fn hs2_retry_requires_a_guard_and_acknowledges_only_the_selected_display() {
+        use lianli_shared::ipc::IpcRequest;
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.json");
+        let mut daemon = super::super::DaemonState::new(path.clone());
+        for (id, family, pid) in [
+            ("curve", "HydroShift2OledCurveLcd", 0xa068),
+            ("flex", "SlInfFlexLcd", 0xa019),
+        ] {
+            daemon.devices.push(
+                serde_json::from_value(serde_json::json!({
+                    "device_id": id, "family": family, "name": "Test", "vid": 0x1cbe, "pid": pid,
+                    "has_lcd": true, "has_fan": false, "has_pump": false,
+                    "has_rgb": false, "mb_sync_support": false
+                }))
+                .unwrap(),
+            );
+        }
+        let request: IpcRequest = serde_json::from_value(serde_json::json!({
+            "method": "RetryHs2Display", "params": { "device_id": "curve" }
+        }))
+        .unwrap();
+        assert!(request.clone().authorize(&daemon.info).is_err());
+        let guarded = IpcRequest::Guarded {
+            guard: daemon
+                .info
+                .checked_write_guard(&daemon.info.version)
+                .unwrap(),
+            request: Box::new(request),
+        };
+        assert!(matches!(
+            guarded.authorize(&daemon.info).unwrap(),
+            IpcRequest::RetryHs2Display { device_id } if device_id == "curve"
+        ));
+
+        let state = Arc::new(Mutex::new(daemon));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tx: EventSender = tx.into();
+        for id in ["absent", "flex"] {
+            assert!(matches!(
+                retry_hs2_display(&state, &tx, id.into()),
+                IpcResponse::Error { ui: Some(ui), .. } if ui.key == "daemon.recovery.hs2Unavailable"
+            ));
+        }
+        assert!(rx.try_recv().is_err());
+        let worker = std::thread::spawn(move || {
+            for result in [Err(hs2_retry_busy()), Ok(())] {
+                let DaemonEvent::RetryHs2Display {
+                    device_id, reply, ..
+                } = rx.recv().unwrap()
+                else {
+                    panic!("unexpected display event")
+                };
+                assert_eq!(device_id, "curve");
+                reply.send(result).unwrap();
+            }
+        });
+        assert!(matches!(
+            retry_hs2_display(&state, &tx, "curve".into()),
+            IpcResponse::Error { ui: Some(ui), .. } if ui.key == "daemon.recovery.hs2Busy"
+        ));
+        assert!(matches!(
+            retry_hs2_display(&state, &tx, "curve".into()),
+            IpcResponse::Ok { data } if data["accepted"] == true
+        ));
+        worker.join().unwrap();
+        assert!(matches!(
+            retry_hs2_display(&state, &tx, "curve".into()),
+            IpcResponse::Error { .. }
+        ));
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn desktop_switch_refused_during_recovery_is_not_acknowledged_as_queued() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut state = super::super::DaemonState::new(directory.path().join("config.json"));
+        state.devices.push(
+            serde_json::from_value(serde_json::json!({
+                "device_id": "curve", "family": "HydroShift2OledCurveLcd",
+                "name": "Curve", "vid": 0x1cbe, "pid": 0xa068,
+                "has_lcd": true, "has_fan": false, "has_pump": false,
+                "has_rgb": false, "mb_sync_support": false
+            }))
+            .unwrap(),
+        );
+        let state = Arc::new(Mutex::new(state));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            for accepted in [false, true] {
+                let DaemonEvent::DisplaySwitch { reply, .. } = rx.recv().unwrap() else {
+                    panic!("wrong request")
+                };
+                reply.send(accepted).unwrap();
+            }
+        });
+        assert!(matches!(
+            switch_display_mode(&state, tx.clone().into(), "curve".into()),
+            IpcResponse::Error { .. }
+        ));
+        assert!(
+            matches!(switch_display_mode(&state, tx.into(), "curve".into()), IpcResponse::Ok { data } if data["accepted"] == true)
+        );
+        worker.join().unwrap();
     }
 
     #[test]

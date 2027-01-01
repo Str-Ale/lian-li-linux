@@ -80,6 +80,10 @@ fn asset_cache_key(
 
 impl ServiceManager {
     pub(super) fn prepare_media_assets(&mut self, tx: Sender<DaemonEvent>) {
+        self.prepare_media(tx, false);
+    }
+
+    fn prepare_media(&mut self, tx: Sender<DaemonEvent>, topology_only: bool) {
         if !self.pixel_clean_sessions.is_empty() || self.pixel_clean_preparation.is_some() {
             self.media_reload_pending = true;
             return;
@@ -126,8 +130,15 @@ impl ServiceManager {
             return;
         }
         let previous_keys = std::mem::replace(&mut self.media_requested_keys, keys);
-        for target in self.targets.lock().values_mut() {
-            target.retry_failed_source();
+        let unchanged = |index: usize| {
+            topology_only
+                && !retry
+                && previous_keys.get(index) == self.media_requested_keys.get(index)
+        };
+        for (&index, target) in self.targets.lock().iter_mut() {
+            if !unchanged(index) {
+                target.retry_failed_source();
+            }
         }
         self.media_assets.retain(|index, asset| {
             self.media_settings
@@ -152,11 +163,28 @@ impl ServiceManager {
             .retain(|index, _| self.media_assets.contains_key(index));
         self.media_asset_h264
             .retain(|index, _| self.media_assets.contains_key(index));
+        let preserve: HashSet<_> = self
+            .ipc
+            .state
+            .lock()
+            .telemetry
+            .media_preparation
+            .iter()
+            .filter_map(|(&index, status)| {
+                (unchanged(index)
+                    && status.state != MediaPreparationState::Preparing
+                    && !status.startup_recovery_required)
+                    .then_some(index)
+            })
+            .collect();
         let jobs: Vec<_> = cfg
             .lcds
             .iter()
             .enumerate()
             .filter_map(|(index, device)| {
+                if preserve.contains(&index) {
+                    return None;
+                }
                 let target = targets.get(&index)?.clone();
                 let key = self.media_requested_keys[index].clone();
                 let cached = self
@@ -198,6 +226,11 @@ impl ServiceManager {
                         .iter()
                         .any(|id| lcd_id_matches(serial, id))
                 });
+                if !recovery && preserve.contains(&index) {
+                    if let Some(status) = statuses.get(&index) {
+                        return (index, status.clone());
+                    }
+                }
                 let issue = if recovery {
                     Some(super::startup_image::recovery_text())
                 } else if preparing.contains(&index) {
@@ -252,6 +285,9 @@ impl ServiceManager {
             self.ipc.state.lock().media_retry_pending && !self.media_preparation.is_busy();
         if retry_ready {
             self.media_reload_pending = true;
+            for retry in self.lcd_transfer_recovery.values_mut() {
+                retry.retry_now(Instant::now());
+            }
             for target in self.targets.lock().values_mut() {
                 target.retry_interrupted_transfer();
             }
@@ -363,12 +399,14 @@ impl ServiceManager {
     }
 
     pub(super) fn refresh_targets(&mut self) {
-        if self.startup_image_job.is_some() || self.lcd_group_recovery.busy() {
+        if self.startup_image_job.is_some() {
             return;
         }
         if self.config.as_ref().is_none_or(|cfg| cfg.lcds.is_empty())
             && self.targets.lock().is_empty()
         {
+            self.display_recovery.finish_scan(&HashSet::new());
+            self.display_recovery.clear_bindings();
             self.ipc
                 .state
                 .lock()
@@ -439,11 +477,13 @@ impl ServiceManager {
         self.lcd_transfer_recovery
             .retain(|device_id, recovery| present.contains(device_id) || !recovery.expired(now));
         self.ipc.state.lock().state_health.retain_lcds(&present);
-        let mut new_targets = HashMap::new();
+        let mut retained = HashSet::new();
+        let mut opening_displays = HashSet::new();
         let mut new_media_targets = HashMap::new();
         let mut canonicalize: Vec<(String, String)> = Vec::new();
 
         if let Some(cfg) = &self.config {
+            self.display_recovery.retain_bindings(&cfg.lcds);
             let mut claimed: HashSet<usize> = HashSet::new();
             for (cfg_idx, device_cfg) in cfg.lcds.iter().enumerate() {
                 let matched = if let Some(serial) = &device_cfg.serial {
@@ -458,12 +498,10 @@ impl ServiceManager {
                             candidate
                         })
                 } else if let Some(index) = device_cfg.index {
-                    candidates
-                        .get(index)
-                        .filter(|_| !claimed.contains(&index))
-                        .inspect(|_c| {
-                            claimed.insert(index);
-                        })
+                    self.display_recovery
+                        .resolve_index(index, &candidates, |c| &c.device_id)
+                        .filter(|&position| claimed.insert(position))
+                        .map(|position| &candidates[position])
                 } else {
                     None
                 };
@@ -471,9 +509,9 @@ impl ServiceManager {
                 let candidate = match matched {
                     Some(c) => c,
                     None => {
-                        if let Some(mut existing) = self.take_target(cfg_idx) {
+                        if let Some(existing) = self.take_target(cfg_idx) {
                             info!("[devices] LCD[{}] detached", device_cfg.device_id());
-                            existing.stop();
+                            self.display_recovery.retire(existing);
                         }
                         continue;
                     }
@@ -482,6 +520,16 @@ impl ServiceManager {
                 let Some(screen) = screen_info_for(candidate.family) else {
                     continue;
                 };
+                if self.lcd_group_recovery.blocks(&candidate.device_id) {
+                    continue;
+                }
+                if !self.registry.wired.registered(&candidate.device_id)
+                    && (self.registry.open_workers.contains(&candidate.device_id)
+                        || self.registry.wired.opening(&candidate.device_id)
+                        || candidate.family == DeviceFamily::HydroShift2Lcd)
+                {
+                    continue;
+                }
                 let media_target = MediaTarget {
                     selection: selection_key(device_cfg),
                     device_id: candidate.device_id.clone(),
@@ -495,8 +543,8 @@ impl ServiceManager {
                 {
                     Some(asset) => Arc::clone(asset),
                     None => {
-                        if let Some(mut existing) = self.take_target(cfg_idx) {
-                            existing.stop();
+                        if let Some(existing) = self.take_target(cfg_idx) {
+                            self.display_recovery.retire(existing);
                         }
                         continue;
                     }
@@ -523,7 +571,12 @@ impl ServiceManager {
 
                 let cfg_key = asset.config_key.clone();
                 if let Some(mut existing) = self.take_target(cfg_idx) {
-                    if existing.matches(&candidate.device_id, &cfg_key)
+                    if existing
+                        .isolated_address
+                        .is_some_and(|address| address != candidate.address)
+                    {
+                        self.display_recovery.retire(existing);
+                    } else if existing.matches(&candidate.device_id, &cfg_key)
                         && theme_video_only(applied_cfg, &existing.asset)
                             == theme_video_only(applied_cfg, &asset)
                     {
@@ -540,7 +593,8 @@ impl ServiceManager {
                                 self.tx.clone(),
                             );
                         }
-                        new_targets.insert(cfg_idx, existing);
+                        self.targets.lock().insert(cfg_idx, existing);
+                        retained.insert(cfg_idx);
                         continue;
                     } else if existing.device_identity == candidate.device_id {
                         // Same device, different config — reuse the USB transport,
@@ -553,13 +607,14 @@ impl ServiceManager {
                             self.tx.clone(),
                         );
                         existing.key = cfg_key;
-                        new_targets.insert(cfg_idx, existing);
+                        self.targets.lock().insert(cfg_idx, existing);
+                        retained.insert(cfg_idx);
                         if let Some(ref tx) = self.tx {
                             tx.send(DaemonEvent::FrameFinished).ok();
                         }
                         continue;
                     } else {
-                        existing.stop();
+                        self.display_recovery.retire(existing);
                     }
                 }
 
@@ -586,6 +641,39 @@ impl ServiceManager {
                                 )
                                 .map(|d| LcdBackend::WinUsb(ThreadedWinUsbSender::new(d, cfg_idx)))
                             }
+                        }
+                        Some(LcdBackendKind::WinUsb) if isolated_display(candidate.family) => {
+                            let id = &candidate.device_id;
+                            if self
+                                .targets
+                                .lock()
+                                .values()
+                                .any(|t| t.device_identity == *id)
+                                || self
+                                    .lcd_transfer_recovery
+                                    .get_mut(id)
+                                    .is_some_and(|recovery| {
+                                        !recovery.ready_to_open(candidate.address, now)
+                                    })
+                            {
+                                continue;
+                            }
+                            opening_displays.insert(id.clone());
+                            let device = Device::clone(candidate.usb_device.as_ref().unwrap());
+                            let Some(result) = self.display_recovery.poll_open(
+                                id,
+                                candidate.address,
+                                move |stop| {
+                                    lianli_devices::winusb::lcd::WinUsbLcdDevice::open_isolated(
+                                        device,
+                                        || stop.load(std::sync::atomic::Ordering::Acquire),
+                                    )
+                                },
+                            ) else {
+                                continue;
+                            };
+                            result
+                                .map(|d| LcdBackend::WinUsb(ThreadedWinUsbSender::new(d, cfg_idx)))
                         }
                         Some(LcdBackendKind::WinUsb) => {
                             let device = Device::clone(candidate.usb_device.as_ref().unwrap());
@@ -773,22 +861,36 @@ impl ServiceManager {
                             target.finish_initialization(Some(&error));
                         }
                         target.maybe_start_recovery(self.tx.clone(), std::time::Duration::ZERO);
-                        new_targets.insert(cfg_idx, target);
-                        {
-                            let brightness = device_cfg.brightness();
-                            if let Some(t) = new_targets.get_mut(&cfg_idx) {
-                                t.apply_brightness(
-                                    Some(&self.wireless),
-                                    &mut self.packet_builder,
-                                    brightness,
-                                );
-                            }
+                        if isolated_display(candidate.family) {
+                            target.isolated_address = Some(candidate.address);
                         }
+                        target.apply_brightness(
+                            Some(&self.wireless),
+                            &mut self.packet_builder,
+                            device_cfg.brightness(),
+                        );
+                        self.targets.lock().insert(cfg_idx, target);
+                        retained.insert(cfg_idx);
                         if let Some(ref tx) = self.tx {
                             tx.send(DaemonEvent::FrameFinished).ok();
                         }
                     }
                     Err(err) => {
+                        if isolated_display(candidate.family) {
+                            let recovery = self
+                                .lcd_transfer_recovery
+                                .entry(candidate.device_id.clone())
+                                .or_default();
+                            if recovery
+                                .open_failed(candidate.address, Instant::now())
+                                .is_none()
+                            {
+                                warn!(
+                                    "[devices] LCD[{}] automatic retries stopped. Save the settings or reconnect it to try again",
+                                    device_cfg.device_id()
+                                );
+                            }
+                        }
                         self.ipc
                             .state
                             .lock()
@@ -834,18 +936,32 @@ impl ServiceManager {
             }
         }
 
-        let old_targets = std::mem::take(&mut *self.targets.lock());
-        for (_, mut target) in old_targets {
-            target.stop();
+        let old_targets: Vec<_> = {
+            let mut targets = self.targets.lock();
+            targets
+                .extract_if(|idx, _| !retained.contains(idx))
+                .collect()
+        };
+        for (_, target) in old_targets {
+            self.display_recovery.retire(target);
         }
-        self.targets.lock().extend(new_targets);
+        self.display_recovery.finish_scan(&opening_displays);
         if new_media_targets != self.media_targets {
             self.media_targets = new_media_targets;
             if let Some(tx) = self.tx.clone() {
-                self.prepare_media_assets(tx);
+                self.prepare_media(tx, true);
             }
         }
     }
+}
+
+fn isolated_display(family: DeviceFamily) -> bool {
+    matches!(
+        family,
+        DeviceFamily::HydroShift2OledCurveLcd
+            | DeviceFamily::SlInfFlexLcd
+            | DeviceFamily::TlFlexLcd
+    )
 }
 
 /// Whether the daemon can stream media to this family over USB.
@@ -892,7 +1008,7 @@ fn same_selection(old: &LcdConfig, new: &LcdConfig) -> bool {
     }
 }
 
-fn selection_key(config: &LcdConfig) -> String {
+pub(super) fn selection_key(config: &LcdConfig) -> String {
     config
         .serial
         .as_deref()
@@ -941,6 +1057,58 @@ mod tests {
             device_id: "hid:panel-a".into(),
             screen: ScreenInfo::AIO_LCD_480,
         }
+    }
+
+    #[test]
+    fn topology_refresh_preserves_an_unrelated_playback_failure() {
+        let root = tempfile::tempdir().unwrap();
+        let mut service = ServiceManager::new(
+            root.path().join("config.json"),
+            root.path().join("daemon.sock"),
+            lianli_shared::daemon::DaemonMode::User,
+        )
+        .unwrap();
+        service.config = Some(lianli_shared::config::AppConfig {
+            lcds: vec![config("panel-a", [0, 0, 0]), config("curve", [1, 1, 1])],
+            ..Default::default()
+        });
+        service.media_targets.insert(0, target());
+        service.media_targets.insert(
+            1,
+            MediaTarget {
+                device_id: "hid:curve".into(),
+                selection: "serial:curve".into(),
+                screen: ScreenInfo::HYDROSHIFT2_OLED_CURVE,
+            },
+        );
+        let (tx, _rx) = std::sync::mpsc::channel();
+        service.prepare_media_assets(tx.clone());
+        service.media_preparation.cancel();
+        let key = service.media_requested_keys[0].clone();
+        service.media_assets.insert(0, asset(&key));
+        service.media_asset_targets.insert(0, target());
+        service
+            .media_settings
+            .insert(0, config("panel-a", [0, 0, 0]));
+        service
+            .ipc
+            .state
+            .lock()
+            .telemetry
+            .media_preparation
+            .get_mut(&0)
+            .unwrap()
+            .state = MediaPreparationState::Ready;
+        service.record_playback_failure(0, &key, "prior failure".into());
+        service.media_targets.remove(&1);
+        service.prepare_media(tx, true);
+        let state = service.ipc.state.lock();
+        let statuses = &state.telemetry.media_preparation;
+        assert_eq!(
+            statuses[&0].last_playback_error.as_deref(),
+            Some("prior failure")
+        );
+        assert_eq!(statuses[&1].state, MediaPreparationState::WaitingForDevice);
     }
 
     #[test]

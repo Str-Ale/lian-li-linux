@@ -94,6 +94,7 @@ pub fn build_info() -> lianli_shared::daemon::DaemonBuildInfo {
             "backup_cleanup".into(),
             "openrgb_retry".into(),
             "media_retry".into(),
+            "hs2_display_retry".into(),
             "startup_recovery_clear".into(),
             "catalog_install_status".into(),
             "catalog_storage".into(),
@@ -353,6 +354,7 @@ fn handle_request(
     if matches!(
         request,
         IpcRequest::SwitchDisplayMode { .. }
+            | IpcRequest::RetryHs2Display { .. }
             | IpcRequest::ClearStartupImageRecovery { .. }
             | IpcRequest::RebootWirelessLcd { .. }
             | IpcRequest::SetLcdBrightness { .. }
@@ -513,6 +515,9 @@ fn handle_request(
 
         IpcRequest::SwitchDisplayMode { device_id } => {
             super::lcd::switch_display_mode(state, tx, device_id)
+        }
+        IpcRequest::RetryHs2Display { device_id } => {
+            super::lcd::retry_hs2_display(state, &tx, device_id)
         }
         IpcRequest::RetryDesktopDisplay {
             bus,

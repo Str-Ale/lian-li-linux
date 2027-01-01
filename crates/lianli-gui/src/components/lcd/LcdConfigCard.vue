@@ -76,7 +76,7 @@ const selectedDeviceId = computed(
   () => deviceForEntry()?.device_id ?? "",
 );
 const selectedDevice = computed<DeviceInfo | undefined>(() => deviceForEntry());
-const brightnessConfigured = computed(() =>
+const deviceSaved = computed(() =>
   hasSavedLcdDevice(selectedDeviceId.value, config.savedLcds, lcdDevices.value),
 );
 
@@ -605,7 +605,7 @@ const brightness = computed({
   set: (v: number) => {
     props.entry.brightness = v;
     config.markDirty();
-    if (selectedDeviceId.value && brightnessConfigured.value) {
+    if (selectedDeviceId.value && deviceSaved.value) {
       lcd.setBrightness(selectedDeviceId.value, v);
     }
   },
@@ -645,6 +645,28 @@ const cleanerProgressKey: MessageKey = "lcd.cleaner.inProgress";
 const isPreparingThis = computed(() => lcd.isPreparing(cleanerTargetId.value));
 const stopPending = ref(false);
 const settingsLocked = computed(() => isCleaningThis.value || isPreparingThis.value || stopPending.value);
+const retryingDisplay = ref(false);
+const supportsDisplayRetry = computed(() =>
+  selectedDevice.value?.family === "HydroShift2OledCurveLcd"
+  && daemon.info?.capabilities.includes("hs2_display_retry"),
+);
+const canRetryDisplay = computed(() =>
+  supportsDisplayRetry.value && daemon.canWrite && deviceSaved.value && !needsDeviceChoice.value
+  && !settingsLocked.value && !applying.value && !retryingDisplay.value,
+);
+
+async function retryDisplay() {
+  if (!canRetryDisplay.value || !daemon.info) return;
+  retryingDisplay.value = true;
+  try {
+    await ipc.request("RetryHs2Display", { device_id: selectedDeviceId.value }, daemon.info.instance_id);
+    message.info(t("lcd.configCard.retryScheduled"));
+  } catch (error) {
+    message.error(String(error));
+  } finally {
+    retryingDisplay.value = false;
+  }
+}
 
 async function handleStartClean(key: string | number) {
   const minutes = Number(key);
@@ -768,7 +790,17 @@ async function handleStopClean() {
         </div>
       </n-alert>
     <section class="panel">
-      <h3 class="panel-title">{{ t("lcd.configCard.screenSection") }}</h3>
+      <div class="screen-heading">
+        <h3 class="panel-title">{{ t("lcd.configCard.screenSection") }}</h3>
+        <n-button
+          v-if="supportsDisplayRetry"
+          size="small"
+          :disabled="!canRetryDisplay"
+          :loading="retryingDisplay"
+          :title="t('lcd.configCard.retryDisplayTitle')"
+          @click="retryDisplay"
+        >{{ t("lcd.configCard.retryDisplay") }}</n-button>
+      </div>
       <div class="grid">
       <div class="field">
         <label class="muted">{{ t("lcd.configCard.mediaType") }}</label>
@@ -804,7 +836,7 @@ async function handleStopClean() {
     <n-alert v-if="currentBrightnessError" type="error">
       {{ t("lcd.configCard.brightnessError", { error: currentBrightnessError }) }}
     </n-alert>
-    <p v-if="selectedDeviceId && !brightnessConfigured" class="hint">
+    <p v-if="selectedDeviceId && !deviceSaved" class="hint">
       {{ t("lcd.configCard.saveForBrightness") }}
     </p>
     </section>
@@ -1080,6 +1112,13 @@ async function handleStopClean() {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
   gap: var(--space-2) var(--space-3);
+}
+.screen-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
 }
 .screen-row {
   display: flex;

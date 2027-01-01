@@ -1,3 +1,4 @@
+use lianli_devices::traits::FanDevice;
 use lianli_shared::fan::{FanCurve, FanSpeed};
 use lianli_shared::installation::{
     CheckState, FindingSeverity, InstallationFinding, InstallationGuide,
@@ -7,7 +8,10 @@ use lianli_shared::sensors::SensorReading;
 use lianli_shared::sensors::SensorSource;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
+
+pub(crate) type WiredFans = HashMap<String, Arc<dyn FanDevice>>;
 
 pub(super) const TEMPERATURE_GRACE: Duration = Duration::from_secs(5);
 pub(super) const FIRST_SAMPLE_WAIT: Duration = Duration::from_secs(3);

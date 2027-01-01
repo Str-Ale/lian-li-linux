@@ -187,6 +187,51 @@ fn setup() -> (RgbController, RgbAppConfig, mpsc::Receiver<Vec<[u8; 3]>>) {
 }
 
 #[test]
+fn unrelated_hotplug_preserves_sync_and_applies_saved_static_color_only_to_the_new_fan() {
+    let (mut controller, mut config, received) = setup();
+    let mut fan = config.devices[0].clone();
+    fan.device_id = "fan".into();
+    config.devices.push(fan);
+    controller.apply_config(&config, &[]);
+    received.recv_timeout(Duration::from_secs(1)).unwrap();
+
+    for _ in 0..2 {
+        let device = Arc::new(CountedFan::default());
+        controller.add_wired(HashMap::from([(
+            "fan".into(),
+            device.clone() as Arc<dyn RgbDevice>,
+        )]));
+        controller.apply_config(&config, &[]);
+        assert_eq!(device.applied.lock().as_slice(), &[(24, [255, 0, 0])]);
+        assert!(received.recv_timeout(Duration::from_millis(80)).is_err());
+        controller.retain_wired(&["screen".into()].into());
+        controller.apply_config(&config, &[]);
+        assert!(received.recv_timeout(Duration::from_millis(80)).is_err());
+    }
+    controller.stop();
+}
+
+#[test]
+fn new_wired_device_inherits_an_active_alert_without_repainting_siblings() {
+    let (mut controller, config, received) = setup();
+    let color = [255, 12, 0];
+    *controller.thermal_override.lock() = Some(color);
+    assert!(controller.check_thermal_override());
+    received.recv_timeout(Duration::from_secs(1)).unwrap();
+    let device = Arc::new(CountedFan::default());
+    controller.add_wired(HashMap::from([(
+        "fan".into(),
+        device.clone() as Arc<dyn RgbDevice>,
+    )]));
+    controller.apply_config(&config, &[]);
+    assert!(controller.check_thermal_override());
+    assert!(controller.check_thermal_override());
+    assert_eq!(device.applied.lock().as_slice(), &[(24, color)]);
+    assert!(received.recv_timeout(Duration::from_millis(80)).is_err());
+    controller.stop();
+}
+
+#[test]
 fn sync_deduplicates_configuration_and_restores_individual_settings() {
     let (mut controller, mut config, received) = setup();
     controller.validate_config(&config).unwrap();

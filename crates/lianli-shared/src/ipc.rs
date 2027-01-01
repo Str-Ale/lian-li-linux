@@ -173,6 +173,9 @@ pub enum IpcRequest {
         address: u8,
         product_id: u16,
     },
+    RetryHs2Display {
+        device_id: String,
+    },
     RetryOpenRgb,
     RetryMedia,
     ClearStartupImageRecovery {
@@ -406,6 +409,7 @@ impl IpcRequest {
             | Self::SetRgbConfig { .. }
             | Self::SwitchDisplayMode { .. }
             | Self::RetryDesktopDisplay { .. }
+            | Self::RetryHs2Display { .. }
             | Self::RetryOpenRgb
             | Self::RetryMedia
             | Self::ClearStartupImageRecovery { .. }

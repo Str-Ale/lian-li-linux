@@ -75,6 +75,9 @@ const messages: typeof en = {
   },
   configCard: {
     screenSection: "Pantalla",
+    retryDisplay: "Reintentar en esta pantalla",
+    retryDisplayTitle: "Si la imagen se congela, vuelve a conectar solo esta pantalla y reinicia la reproducción del contenido guardado.",
+    retryScheduled: "Se programó el reintento. Revisa si se reanuda la reproducción en la pantalla.",
     contentSection: "Contenido",
     renameTitle: "Cambiar el nombre de esta pantalla",
     unsaved: "Cambios sin guardar",

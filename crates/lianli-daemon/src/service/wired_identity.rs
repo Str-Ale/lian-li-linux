@@ -734,4 +734,65 @@ mod tests {
         migrate(&mut config, &[ring("8-2.3")]);
         assert_eq!(serde_json::to_value(&config).unwrap(), before);
     }
+
+    #[test]
+    fn a_hub_opened_before_its_settings_moved_still_gets_its_fan_quantities() {
+        struct Hub(parking_lot::Mutex<u8>);
+        impl lianli_devices::traits::FanDevice for Hub {
+            fn set_fan_speed(&self, _: u8, _: u8) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn set_fan_speeds(&self, _: &[u8]) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn read_fan_rpm(&self) -> anyhow::Result<Vec<u16>> {
+                Ok(Vec::new())
+            }
+            fn fan_slot_count(&self) -> u8 {
+                4
+            }
+            fn fan_port_info(&self) -> Vec<(u8, u8)> {
+                vec![(2, *self.0.lock())]
+            }
+            fn supports_fan_quantity(&self) -> bool {
+                true
+            }
+            fn set_port_fan_quantity(&self, port: u8, quantity: u8) -> anyhow::Result<()> {
+                assert_eq!(port, 2);
+                *self.0.lock() = quantity;
+                Ok(())
+            }
+        }
+
+        let directory = tempfile::tempdir().unwrap();
+        let mut service = ServiceManager::new(
+            directory.path().join("config.json"),
+            directory.path().join("daemon.sock"),
+            lianli_shared::daemon::DaemonMode::User,
+        )
+        .unwrap();
+        let moved = "hid:0cf2:a102:1-2";
+        let mut config = AppConfig::default();
+        config
+            .ene6k77
+            .entry(moved.into())
+            .or_default()
+            .fan_quantities
+            .insert(2, 3);
+        service.config = Some(config);
+        let hub = std::sync::Arc::new(Hub(parking_lot::Mutex::new(4)));
+        service.registry.fan_devices =
+            std::sync::Arc::new(HashMap::from([(moved.to_owned(), hub.clone() as _)]));
+        service.registry.fan_device_info.push(
+            serde_json::from_value(serde_json::json!({
+                "device_id": format!("{moved}:port2"), "family": "Ene6k77", "name": "Hub",
+                "vid": 0x0cf2, "pid": 0xa102, "has_lcd": false, "has_fan": true,
+                "has_pump": false, "has_rgb": true, "mb_sync_support": false
+            }))
+            .unwrap(),
+        );
+        service.adopt_migrated_config();
+        assert_eq!(*hub.0.lock(), 3);
+        assert_eq!(service.registry.fan_device_info[0].fan_quantity, Some(3));
+    }
 }

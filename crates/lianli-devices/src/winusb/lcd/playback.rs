@@ -5,6 +5,10 @@ use anyhow::Result;
 pub struct LcdTransferInterrupted;
 
 #[derive(Debug, thiserror::Error)]
+#[error("LCD playback stalled while the panel still answers")]
+pub struct LcdPlaybackStalled;
+
+#[derive(Debug, thiserror::Error)]
 #[error("LCD handle is stale; re-discovery required")]
 pub struct LcdRediscoveryRequired;
 

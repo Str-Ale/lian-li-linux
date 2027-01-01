@@ -22,8 +22,17 @@ impl Hs2OledWinUsbLcd {
         device: rusb::Device<lianli_transport::UsbContext>,
         screen: ScreenInfo,
         name: &str,
+        cancelled: impl Fn() -> bool,
     ) -> Result<Self> {
-        let core = WinUsbLcdCore::open(device, screen, name, WRITE_TIMEOUT, READ_TIMEOUT, true)?;
+        let core = WinUsbLcdCore::open_with_cancel(
+            device,
+            screen,
+            name,
+            WRITE_TIMEOUT,
+            READ_TIMEOUT,
+            true,
+            cancelled,
+        )?;
         Ok(Self { core, play_tick: 0 })
     }
 
@@ -45,10 +54,13 @@ impl Hs2OledWinUsbLcd {
         }
     }
 
-    fn do_init(&mut self) -> Result<()> {
+    fn init_if_needed(&mut self) -> Result<()> {
+        if self.core.initialized {
+            return Ok(());
+        }
         self.core.init_logging();
         self.core.reset_failure_state();
-        self.core.read_firmware();
+        self.core.read_firmware_checked()?;
 
         let warn = self.core.builder_mut().warn_switch_header_winusb(false);
         self.core.send_command(warn, "WarnSwitch");
@@ -87,7 +99,8 @@ impl Hs2OledWinUsbLcd {
         Ok(())
     }
 
-    fn capture_play_tick(&mut self) {
+    fn prepare_stream(&mut self, fps: f32) -> Result<()> {
+        self.init_if_needed()?;
         const DOTNET_EPOCH_OFFSET_100NS: u64 = 621_355_680_000_000_000;
         let ticks100ns = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -95,6 +108,7 @@ impl Hs2OledWinUsbLcd {
             .unwrap_or(0) as u64
             + DOTNET_EPOCH_OFFSET_100NS;
         self.play_tick = (ticks100ns & 0xFFFF_FFFF) as u32;
+        self.core.apply_stream_fps(fps)
     }
 }
 
@@ -118,21 +132,14 @@ impl WinUsbLcd for Hs2OledWinUsbLcd {
         self.core.stop_playback()
     }
     fn initialize(&mut self) -> Result<()> {
-        if !self.core.initialized {
-            self.do_init()?;
-        }
-        Ok(())
+        self.init_if_needed()
     }
     fn send_frame(&mut self, frame: &[u8]) -> Result<()> {
-        if !self.core.initialized {
-            self.do_init()?;
-        }
+        self.initialize()?;
         self.core.send_frame(frame)
     }
     fn send_frame_verified(&mut self, frame: &[u8]) -> Result<()> {
-        if !self.core.initialized {
-            self.do_init()?;
-        }
+        self.initialize()?;
         self.core.send_frame_verified(frame)
     }
     fn set_brightness_val(&mut self, brightness: u8) -> Result<()> {
@@ -164,9 +171,7 @@ impl WinUsbLcd for Hs2OledWinUsbLcd {
             anyhow::ensure!(looping, "Curve hide ranges require a looping theme");
             H264Playback::CurveTheme(hide_ranges)
         };
-        self.initialize()?;
-        self.capture_play_tick();
-        self.core.apply_stream_fps(fps)?;
+        self.prepare_stream(fps)?;
         self.core.stream_h264(
             path,
             playback,
@@ -182,9 +187,7 @@ impl WinUsbLcd for Hs2OledWinUsbLcd {
         stop: &AtomicBool,
         fps: f32,
     ) -> Result<()> {
-        self.initialize()?;
-        self.capture_play_tick();
-        self.core.apply_stream_fps(fps)?;
+        self.prepare_stream(fps)?;
         self.core
             .stream_h264_reader(reader, stop, self.core.screen().play_count, self.play_tick)
     }
@@ -194,6 +197,9 @@ pub(crate) fn boxed(
     device: rusb::Device<lianli_transport::UsbContext>,
     screen: ScreenInfo,
     name: &str,
+    cancelled: impl Fn() -> bool,
 ) -> Result<BoxedWinUsbLcd> {
-    Ok(Box::new(Hs2OledWinUsbLcd::new(device, screen, name)?))
+    Ok(Box::new(Hs2OledWinUsbLcd::new(
+        device, screen, name, cancelled,
+    )?))
 }

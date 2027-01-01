@@ -95,7 +95,9 @@ impl RgbController {
                     self.configured.remove(id);
                     self.mb_sync_state.remove(id);
                     self.applied.remove(id);
-                    self.sync_signature = None;
+                    if self.sync_active.contains(id) {
+                        self.sync_signature = None;
+                    }
                 }
                 Ok(false) => {}
                 Err(error) => {
@@ -108,7 +110,9 @@ impl RgbController {
         self.presets = presets.to_vec();
         self.openrgb_server_enabled = config.openrgb_server;
         if !config.enabled || self.is_openrgb_controlled() {
-            self.clear_pending();
+            if previous.as_ref() != Some(config) {
+                self.clear_pending();
+            }
             return;
         }
         if self.thermal_override_active() {

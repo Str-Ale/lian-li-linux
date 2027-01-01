@@ -14,6 +14,7 @@ export default {
     frameTransferFailed: "LCD frame transfer failed: {error}",
     recoveryGaveUp: "Automatic LCD recovery gave up after {attempts} attempts. Use Retry failed media in Installation Health. {error}",
     transferInterrupted: "LCD packet transfer was interrupted",
+    recoveryPending: "Display unavailable. Retrying in {seconds} seconds. {error}",
     usbTransferFailed: "USB transfer failed after three attempts: {error}",
     playbackFailed: "Media playback failed: {error}",
   },

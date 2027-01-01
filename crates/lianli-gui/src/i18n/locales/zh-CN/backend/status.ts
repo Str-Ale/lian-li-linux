@@ -16,6 +16,7 @@ const messages: typeof en = {
     frameTransferFailed: "LCD 帧传输失败：{error}",
     recoveryGaveUp: "LCD 自动恢复在尝试 {attempts} 次后已放弃。请在安装检查中使用“重试失败的媒体”。{error}",
     transferInterrupted: "LCD 数据包传输被中断",
+    recoveryPending: "屏幕不可用。将在 {seconds} 秒后重试。{error}",
     usbTransferFailed: "USB 传输在尝试三次后失败：{error}",
     playbackFailed: "媒体播放失败：{error}",
   },

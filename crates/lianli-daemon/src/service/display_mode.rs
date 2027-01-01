@@ -70,29 +70,38 @@ impl PostSwitchRefresh {
 }
 
 impl ServiceManager {
-    pub(super) fn handle_display_switch_to_desktop(&mut self, device_id: &str) {
+    pub(super) fn handle_display_switch_to_desktop(&mut self, device_id: &str) -> bool {
+        if self.display_recovery.busy(device_id) || self.lcd_group_recovery.blocks(device_id) {
+            warn!("Display recovery in progress. Retry switching once the display is ready");
+            return false;
+        }
+        if self.registry.wired.opening(device_id) || self.registry.open_workers.contains(device_id)
+        {
+            warn!("Controller is still opening. Retry switching the display after initialization");
+            return false;
+        }
         if self.startup_image_job.is_some() {
             warn!("Startup image upload is still running");
-            return;
+            return false;
         }
         if self.display_switch.is_some() {
             warn!("A display mode switch is already running");
-            return;
+            return false;
         }
         if !self.force_stop_pixel_cleaning(Some(device_id.to_string())) {
             warn!("LCD targets are busy; retry switching {device_id} to desktop mode");
-            return;
+            return false;
         }
         let Some(mut targets) = self.targets.try_lock_for(Duration::from_millis(10)) else {
             warn!("LCD targets are busy. Retry switching {device_id} to desktop mode");
-            return;
+            return false;
         };
         let target_idx = targets
             .iter()
             .find_map(|(&idx, target)| (target.device_identity == device_id).then_some(idx));
         if target_idx.is_some_and(|idx| !matches!(targets[&idx].lcd, LcdBackend::WinUsb(_))) {
             warn!("Selected device is not a WinUSB LCD");
-            return;
+            return false;
         }
 
         let inventory = self
@@ -159,7 +168,7 @@ impl ServiceManager {
             Ok(task) => task,
             Err(error) => {
                 warn!("Could not start display mode switch: {error}");
-                return;
+                return false;
             }
         };
         let target = target_idx.and_then(|idx| targets.remove(&idx));
@@ -168,6 +177,7 @@ impl ServiceManager {
                 targets.insert(target.index, target);
             }
             warn!("Display switch worker exited before accepting the target");
+            return false;
         }
         drop(targets);
         self.mark_mode_switch(device_id);
@@ -180,6 +190,7 @@ impl ServiceManager {
             stop,
             deadline: Instant::now() + Duration::from_secs(10),
         });
+        true
     }
 
     pub(super) fn handle_display_switch_to_lcd(&mut self, device_id: &str, pid: u16) {

@@ -119,6 +119,9 @@ const messages: typeof en = {
     checkRunning: "Ya hay una comprobación de instalación en ejecución. Vuelve a comprobar en breve",
   },
   recovery: {
+    hs2Unavailable: "Selecciona una pantalla HydroShift II OLED Curve conectada en modo LCD con contenido guardado.",
+    hs2Busy: "La pantalla o el daemon están ocupados. Espera un momento e inténtalo de nuevo.",
+    hs2Unconfirmed: "No se pudo confirmar el reintento. Revisa la pantalla antes de volver a intentarlo.",
     noStartupBlock: "Este LCD no tiene un bloqueo de recuperación de inicio. Actualiza su estado",
     clearNotAccepted: "El daemon se detuvo antes de aceptar el desbloqueo de recuperación",
     noFailedMedia: "No hay contenido con errores para reintentar. Actualiza su estado",

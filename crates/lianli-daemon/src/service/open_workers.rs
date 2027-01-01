@@ -10,6 +10,10 @@ pub(super) struct OpenWorkers {
 }
 
 impl OpenWorkers {
+    pub fn contains(&self, id: &str) -> bool {
+        self.pending.contains_key(id)
+    }
+
     pub fn spawn(&mut self, id: String, open: impl FnOnce() + Send + 'static) -> Result<()> {
         ensure!(
             !self.pending.contains_key(&id),

@@ -127,7 +127,7 @@ impl WiredReceiverController {
             is_wireless: AtomicBool::new(false),
         };
 
-        if let Ok(status) = ctrl.get_info() {
+        if let Some(status) = initial_status(pid, ctrl.get_info())? {
             if status.dev_type == 0 {
                 ctrl.lcd_count = flex_lcd_count(pid, status.fan_count, &status.fans_type);
             }
@@ -182,60 +182,78 @@ impl WiredReceiverController {
         let mut tx = [0u8; PACKET_SIZE];
         tx[0] = CMD_GET_INFO;
         let rx = self.send_and_read(&tx)?;
-
-        anyhow::ensure!(rx[0] == CMD_GET_INFO, "unexpected receiver status opcode");
-
-        let mut mac = [0u8; 6];
-        mac.copy_from_slice(&rx[1..7]);
-        let mut master_mac = [0u8; 6];
-        master_mac.copy_from_slice(&rx[7..13]);
-
-        let raw_fan_count = rx[20];
-        let (fan_count, is_inf_right_attach) = if raw_fan_count >= 10 {
-            (raw_fan_count.saturating_sub(10).min(4), true)
-        } else {
-            (raw_fan_count.min(4), false)
-        };
-
-        let mut effect_index = [0u8; 4];
-        effect_index.copy_from_slice(&rx[21..25]);
-
-        let mut fans_type = [0u8; 4];
-        fans_type.copy_from_slice(&rx[25..29]);
-
-        let mut fan_rpm = [0u16; 4];
-        for (i, rpm) in fan_rpm.iter_mut().enumerate() {
-            let off = 29 + i * 2;
-            *rpm = u16::from_be_bytes([rx[off] & 0x0F, rx[off + 1]]);
-        }
-        let fan_pwm = [rx[37], rx[38], rx[39], rx[40]];
-
-        Ok(ReceiverStatus {
-            mac,
-            master_mac,
-            channel: rx[13],
-            rx_type: rx[14],
-            dev_type: rx[19],
-            fan_count,
-            is_inf_right_attach,
-            effect_index,
-            fans_type,
-            fan_rpm,
-            fan_pwm,
-            cmd_seq: rx[41],
-            firmware: None,
-        })
+        decode_status(self.pid, &rx)
     }
 
     /// GetLedVer (0x10) — firmware version string.
     pub fn read_firmware(&self) -> Result<String> {
-        let tx = [0u8; PACKET_SIZE];
-        let mut tx = tx;
+        let mut tx = [0u8; PACKET_SIZE];
         tx[0] = CMD_GET_VER;
         let rx = self.send_and_read(&tx)?;
         anyhow::ensure!(rx[0] == CMD_GET_VER, "unexpected receiver firmware opcode");
         Ok(firmware_text(&rx))
     }
+}
+
+fn initial_status(pid: u16, status: Result<ReceiverStatus>) -> Result<Option<ReceiverStatus>> {
+    if matches!(pid, 0x0102 | 0x0104) {
+        return status
+            .map(Some)
+            .context("reading Flex LCD receiver GetInfo");
+    }
+    Ok(status.ok())
+}
+
+fn decode_status(pid: u16, rx: &[u8]) -> Result<ReceiverStatus> {
+    validate_response_length(rx, CMD_GET_INFO)?;
+    anyhow::ensure!(rx[0] == CMD_GET_INFO, "unexpected receiver status opcode");
+
+    let mut mac = [0u8; 6];
+    mac.copy_from_slice(&rx[1..7]);
+    let mut master_mac = [0u8; 6];
+    master_mac.copy_from_slice(&rx[7..13]);
+
+    let raw_fan_count = rx[20];
+    if matches!(pid, 0x0102 | 0x0104) {
+        anyhow::ensure!(
+            matches!(raw_fan_count, 1..=4 | 11..=14),
+            "invalid Flex LCD receiver fan count {raw_fan_count}"
+        );
+    }
+    let (fan_count, is_inf_right_attach) = if raw_fan_count >= 10 {
+        (raw_fan_count.saturating_sub(10).min(4), true)
+    } else {
+        (raw_fan_count.min(4), false)
+    };
+
+    let mut effect_index = [0u8; 4];
+    effect_index.copy_from_slice(&rx[21..25]);
+
+    let mut fans_type = [0u8; 4];
+    fans_type.copy_from_slice(&rx[25..29]);
+
+    let mut fan_rpm = [0u16; 4];
+    for (i, rpm) in fan_rpm.iter_mut().enumerate() {
+        let off = 29 + i * 2;
+        *rpm = u16::from_be_bytes([rx[off] & 0x0F, rx[off + 1]]);
+    }
+    let fan_pwm = [rx[37], rx[38], rx[39], rx[40]];
+
+    Ok(ReceiverStatus {
+        mac,
+        master_mac,
+        channel: rx[13],
+        rx_type: rx[14],
+        dev_type: rx[19],
+        fan_count,
+        is_inf_right_attach,
+        effect_index,
+        fans_type,
+        fan_rpm,
+        fan_pwm,
+        cmd_seq: rx[41],
+        firmware: None,
+    })
 }
 
 /// Only date-stamped firmware reports text. Older replies carry a binary

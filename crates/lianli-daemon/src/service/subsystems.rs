@@ -144,7 +144,8 @@ impl Default for Controllers {
 // Wired device registry
 // ──────────────────────────────────────────────────────────────────────
 
-use lianli_devices::traits::{FanDevice, LcdDevice};
+use crate::controllers::cooling::WiredFans;
+use lianli_devices::traits::LcdDevice;
 use std::collections::{HashMap, HashSet};
 
 pub struct DeviceRegistry {
@@ -153,17 +154,15 @@ pub struct DeviceRegistry {
     /// Per-port `DeviceInfo` for wired fan devices (populated by init).
     pub fan_device_info: Vec<DeviceInfo>,
     /// Shared reference to wired fan device handles (for RPM reading).
-    pub fan_devices: Arc<HashMap<String, Box<dyn FanDevice>>>,
+    pub fan_devices: Arc<WiredFans>,
     /// Shared HID backends keyed by device ID — allows fan, RGB, and LCD
     /// controllers for the same physical device to share one USB handle.
     pub hid_backends: HashMap<String, SharedHid>,
     pub usb_backends: HashMap<String, lianli_devices::registry::SharedUsb>,
     /// Hot-plug detection: device IDs seen at the last topology scan.
     pub last_wired_ids: HashSet<String>,
-    pub last_wired_topos: HashSet<String>,
-    pub last_reinit: Option<std::time::Instant>,
-    pub failed_open_ids: HashSet<String>,
-    pub init_retry_count: u32,
+    pub(super) wired: super::wired_recovery::WiredRecovery,
+    pub(super) telemetry: super::wired_telemetry::WiredTelemetry,
     /// Cached USB device list from `enumerate_devices()` — refreshed every
     /// 10 s and surfaced to the GUI via `sync_ipc_state`.
     pub cached_usb_devices: Vec<DeviceInfo>,
@@ -184,10 +183,8 @@ impl DeviceRegistry {
             hid_backends: HashMap::new(),
             usb_backends: HashMap::new(),
             last_wired_ids: HashSet::new(),
-            last_wired_topos: HashSet::new(),
-            last_reinit: None,
-            failed_open_ids: HashSet::new(),
-            init_retry_count: 0,
+            wired: Default::default(),
+            telemetry: Default::default(),
             cached_usb_devices: Vec::new(),
             usb_locations: HashMap::new(),
             tl_lcd_port_index: HashMap::new(),
@@ -198,6 +195,7 @@ impl DeviceRegistry {
 
     /// Clear all device state (called on shutdown).
     pub fn clear(&mut self) {
+        self.wired = Default::default();
         self.open_workers.finish();
         self.sensor_devices.clear();
         self.fan_device_info.clear();
@@ -207,8 +205,7 @@ impl DeviceRegistry {
         self.cached_usb_devices.clear();
         self.usb_locations.clear();
         self.aio_lcd_devices.clear();
-        // Keep `last_wired_ids` and `tl_lcd_port_index` — they describe what
-        // *should* be plugged in, not what currently is.
+        self.last_wired_ids.clear();
     }
 }
 

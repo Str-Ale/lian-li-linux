@@ -1,4 +1,4 @@
-use super::ServiceManager;
+use super::{wired_telemetry, ServiceManager};
 use lianli_devices::detect::{enumerate_devices, probe_tl_lcd_port_indices};
 use lianli_shared::device_id::{panel_key, DeviceFamily};
 use lianli_shared::ipc::{CurveTemperature, DeviceInfo, H264Setting};
@@ -28,7 +28,10 @@ impl ServiceManager {
                     .map(|device| device.device_id())
                     .collect();
                 let previous: HashSet<_> = self.registry.usb_locations.keys().cloned().collect();
-                if present != previous && self.migrate_wired_config(&usb_devices) {
+                if present != previous
+                    && !self.registry.wired.incomplete_scan(&present)
+                    && self.migrate_wired_config(&usb_devices)
+                {
                     if let Some(tx) = self.tx.clone() {
                         self.prepare_media_assets(tx);
                     }
@@ -222,7 +225,7 @@ impl ServiceManager {
     }
 
     /// Update IPC telemetry and device list.
-    pub(super) fn sync_ipc_telemetry(&self) {
+    pub(super) fn sync_ipc_telemetry(&mut self) {
         let (streaming_active, media_runtime, lcd_brightness) = {
             let targets = self.targets.lock();
             let runtime: HashMap<_, _> = targets
@@ -373,7 +376,12 @@ impl ServiceManager {
             let mut rpms: Vec<u16> = dev.fan_rpms[..dev.fan_count as usize].to_vec();
             if is_aio {
                 rpms.push(dev.fan_rpms[3]); // pump RPM
-                publish_pump_rpm(&mut pump_rpms, &device_id, dev.fan_rpms[3]);
+                publish_pump_rpm(
+                    &mut pump_rpms,
+                    &device_id,
+                    dev.fan_rpms[3],
+                    std::time::Instant::now(),
+                );
             }
             fan_rpms.insert(device_id.clone(), rpms);
 
@@ -481,12 +489,32 @@ impl ServiceManager {
         }
 
         // Read wired fan RPMs and split per port.
+        self.registry.telemetry.begin_poll();
         for (base_id, dev) in self.registry.fan_devices.iter() {
+            let sample = if wired_telemetry::isolated(base_id) {
+                if link_mac_of_base.contains_key(base_id.as_str())
+                    || self.lcd_group_recovery.blocks(base_id)
+                    || self.startup_image_quarantine.contains(base_id)
+                    || (self.startup_image_job.is_some() && !dev.has_pump_control())
+                {
+                    self.registry.telemetry.retire(base_id);
+                    continue;
+                }
+                let Some(reading) = self.registry.telemetry.poll(base_id, dev) else {
+                    continue;
+                };
+                Some(reading)
+            } else {
+                None
+            };
             // Coolant telemetry for wired AIOs (HydroShift LCD family),
             // mirroring the wireless path: publish via IPC and register as a
             // fan-curve sensor source.
-            if let Some(reading) = dev
-                .poll_coolant_reading()
+            let coolant = match &sample {
+                Some(sample) => sample.coolant,
+                None => dev.poll_coolant_reading(),
+            };
+            if let Some(reading) = coolant
                 .filter(|reading| reading.observed_at.elapsed() < std::time::Duration::from_secs(5))
             {
                 coolant_temps.insert(base_id.clone(), reading.value);
@@ -495,11 +523,18 @@ impl ServiceManager {
                     tracing::debug!(%base_id, %error, "Could not publish coolant reading");
                 }
             }
-            let pump_rpm = dev.read_pump_rpm();
+            let (pump_rpm, observed_at) = match &sample {
+                Some(sample) => (sample.pump, sample.observed_at),
+                None => (dev.read_pump_rpm(), std::time::Instant::now()),
+            };
             if let Some(rpm) = pump_rpm {
-                publish_pump_rpm(&mut pump_rpms, base_id, rpm);
+                publish_pump_rpm(&mut pump_rpms, base_id, rpm, observed_at);
             }
-            if let Ok(all_rpms) = dev.read_fan_rpm() {
+            let fans = match sample {
+                Some(sample) => sample.fans,
+                None => dev.read_fan_rpm().ok(),
+            };
+            if let Some(all_rpms) = fans {
                 let ports = dev.fan_port_info();
                 let per_fan = dev.per_fan_control();
                 let mut offset = 0;
@@ -697,11 +732,16 @@ fn retained_cache_entry(
     Some(d)
 }
 
-fn publish_pump_rpm(pump_rpms: &mut HashMap<String, u16>, device_id: &str, rpm: u16) {
+fn publish_pump_rpm(
+    pump_rpms: &mut HashMap<String, u16>,
+    device_id: &str,
+    rpm: u16,
+    observed_at: std::time::Instant,
+) {
     pump_rpms.insert(device_id.to_owned(), rpm);
     let reading = lianli_shared::sensors::SensorReading {
         value: f32::from(rpm),
-        observed_at: std::time::Instant::now(),
+        observed_at,
     };
     if let Err(error) = lianli_shared::sensors::write_pump_reading(device_id, reading) {
         tracing::debug!(%device_id, %error, "Could not publish pump RPM");

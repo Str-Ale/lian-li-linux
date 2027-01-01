@@ -373,6 +373,12 @@ fn scale_brightness([r, g, b]: [u8; 3], brightness: u8) -> [u8; 3] {
 }
 
 impl FanDevice for Hs2OledLedController {
+    fn transport_lost(&self) -> bool {
+        self.io
+            .try_lock()
+            .is_some_and(|io| io.transport.is_disconnected())
+    }
+
     fn set_fan_speed(&self, _slot: u8, _duty: u8) -> Result<()> {
         // No direct fan channels on the LED MCU; fans are motherboard-PWM
         // synced. This impl exists only to expose pump control via

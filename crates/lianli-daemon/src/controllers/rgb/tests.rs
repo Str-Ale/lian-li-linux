@@ -264,6 +264,42 @@ fn raw_frame_requests_reach_wired_software_devices() {
 }
 
 #[test]
+fn unrelated_hotplug_does_not_cancel_a_live_animation() {
+    use std::time::Duration;
+    for openrgb_server in [false, true] {
+        let (frames, received) = std::sync::mpsc::channel();
+        let device = Arc::new(MockRgb {
+            rf: false,
+            frames: Some(frames),
+        }) as Arc<dyn RgbDevice>;
+        let mut controller = RgbController::new(HashMap::from([("live".into(), device)]), None);
+        let config = RgbAppConfig {
+            enabled: true,
+            openrgb_server,
+            ..Default::default()
+        };
+        controller.apply_config(&config, &[]);
+        let animation = [vec![[1, 2, 3]], vec![[4, 5, 6]]];
+        controller.set_rgb_frames("live", &animation, 50).unwrap();
+        let receive = || received.recv_timeout(Duration::from_secs(1)).unwrap();
+        receive();
+        let sibling = Arc::new(MockRgb {
+            rf: false,
+            frames: None,
+        }) as Arc<dyn RgbDevice>;
+        controller.add_wired(HashMap::from([("new".into(), sibling)]));
+        controller.apply_config(&config, &[]);
+        let first = receive();
+        assert_ne!(first, receive());
+        controller.retain_wired(&["live".into()].into());
+        controller.apply_config(&config, &[]);
+        let next = receive();
+        assert_ne!(next, receive());
+        controller.stop();
+    }
+}
+
+#[test]
 fn device_removal_releases_playback_and_cached_state() {
     let (frames, received) = std::sync::mpsc::channel();
     let mut controller = RgbController::new(

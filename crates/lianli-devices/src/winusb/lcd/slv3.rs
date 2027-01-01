@@ -19,14 +19,16 @@ impl Slv3WinUsbLcd {
         name: &str,
         stop_play_supported: bool,
         flex: bool,
+        cancelled: impl Fn() -> bool,
     ) -> Result<Self> {
-        let core = WinUsbLcdCore::open(
+        let core = WinUsbLcdCore::open_with_cancel(
             device,
             screen,
             name,
             WRITE_TIMEOUT,
             READ_TIMEOUT,
             stop_play_supported,
+            cancelled,
         )?;
         Ok(Self { core, flex })
     }
@@ -55,12 +57,13 @@ impl Slv3WinUsbLcd {
         self.core.init_logging();
         self.core.reset_failure_state();
         self.core.stop_playback()?;
-        self.core.read_firmware();
         if self.flex {
+            self.core.read_firmware_checked()?;
             self.core.open_flex_layers()?;
             self.core.initialized = true;
             return Ok(());
         }
+        self.core.read_firmware();
         self.core.set_frame_rate(SLV3_FRAME_RATE)?;
         self.core.query_h264_block();
         let sync = self.core.builder_mut().sync_clock_header_winusb(2);
@@ -159,6 +162,7 @@ pub(crate) fn boxed(
     name: &str,
     stop_play_supported: bool,
     flex: bool,
+    cancelled: impl Fn() -> bool,
 ) -> Result<BoxedWinUsbLcd> {
     Ok(Box::new(Slv3WinUsbLcd::new(
         device,
@@ -166,5 +170,6 @@ pub(crate) fn boxed(
         name,
         stop_play_supported,
         flex,
+        cancelled,
     )?))
 }

@@ -634,6 +634,7 @@ pub(super) fn failure_text(key: &str, prefix: &str, error: impl std::fmt::Displa
 pub(super) struct StreamFailure {
     message: UiText,
     interrupted: bool,
+    stalled: bool,
 }
 
 impl StreamFailure {
@@ -641,6 +642,7 @@ impl StreamFailure {
         Self {
             message: message.truncated(2048),
             interrupted,
+            stalled: false,
         }
     }
 
@@ -648,7 +650,10 @@ impl StreamFailure {
         // A panel that re-enumerates on the same port is invisible to the hotplug poll.
         let interrupted =
             is_transfer_interrupted(error) || lianli_devices::winusb::lcd::lost_lcd_handle(error);
-        Self::new(message, interrupted)
+        Self {
+            stalled: error.is::<lianli_devices::winusb::lcd::LcdPlaybackStalled>(),
+            ..Self::new(message, interrupted)
+        }
     }
 }
 
@@ -1135,7 +1140,58 @@ impl Drop for ThreadedWinUsbSender {
     }
 }
 
+struct VerifiedFrame {
+    reply: std::sync::mpsc::Receiver<anyhow::Result<()>>,
+    deadline: Instant,
+}
+
+impl VerifiedFrame {
+    fn poll(
+        pending: &mut Option<Self>,
+        sender: &ThreadedWinUsbSender,
+        frame: &[u8],
+    ) -> anyhow::Result<bool> {
+        use lianli_devices::winusb::lcd::LcdTransferInterrupted;
+        use std::sync::mpsc::{sync_channel, TryRecvError, TrySendError};
+
+        if let Some(wait) = pending {
+            let result = match wait.reply.try_recv() {
+                Ok(result) => result.map(|()| true),
+                Err(TryRecvError::Empty) if Instant::now() < wait.deadline => return Ok(false),
+                Err(TryRecvError::Empty) => {
+                    Err(anyhow::anyhow!("Display frame acknowledgement timed out")
+                        .context(LcdTransferInterrupted))
+                }
+                Err(TryRecvError::Disconnected) => {
+                    Err(anyhow::anyhow!("Display sender exited").context(LcdTransferInterrupted))
+                }
+            };
+            *pending = None;
+            return result;
+        }
+        let (tx, reply) = sync_channel(1);
+        match sender
+            .tx
+            .try_send(LcdThreadMsg::FrameVerified(frame.to_vec(), tx))
+        {
+            Ok(()) => {
+                *pending = Some(Self {
+                    reply,
+                    deadline: Instant::now() + Duration::from_secs(10),
+                });
+                Ok(false)
+            }
+            Err(TrySendError::Full(_)) => Ok(false),
+            Err(TrySendError::Disconnected(_)) => {
+                Err(anyhow::anyhow!("Display sender exited").context(LcdTransferInterrupted))
+            }
+        }
+    }
+}
+
 pub(crate) struct ActiveTarget {
+    pub(super) isolated_address: Option<u8>,
+    verified_frame: Option<VerifiedFrame>,
     pub(super) index: usize,
     pub(super) key: ConfigKey,
     pub(super) device_identity: String,
@@ -1171,6 +1227,7 @@ pub(crate) struct ActiveTarget {
     brightness_retries: u8,
     next_brightness_attempt: Option<Instant>,
     transfer_recovery: TransferRecovery,
+    playback_stalled: bool,
 }
 
 enum LcdInitialization {
@@ -1180,27 +1237,34 @@ enum LcdInitialization {
 }
 
 const TRANSFER_RECOVERY_ATTEMPTS: u32 = 5;
+const SLOW_DISPLAY_ATTEMPTS: u32 = 5;
+const SLOW_DISPLAY_RETRY: Duration = Duration::from_secs(60);
 const TRANSFER_RECOVERY_HEALTHY_RESET: Duration = Duration::from_secs(300);
 
 /// Recreation budget for a WinUSB LCD whose packet transfer was interrupted.
 /// It outlives the target it belongs to, so the replacement continues the backoff.
 #[derive(Default)]
 pub(super) struct TransferRecovery {
+    failed_address: Option<u8>,
     attempts: u32,
     last_failure: Option<Instant>,
+    restarted: Option<Instant>,
     due: Option<Instant>,
     pending: bool,
 }
 
 impl TransferRecovery {
     /// Returns the attempt number and delay, or `None` once the budget is spent.
-    fn schedule(&mut self, now: Instant) -> Option<(u32, Duration)> {
+    pub(super) fn schedule(&mut self, now: Instant) -> Option<(u32, Duration)> {
         self.pending = true;
         if let Some(due) = self.due {
             return Some((self.attempts, due.saturating_duration_since(now)));
         }
+        // Slow retries wait longer than the healthy period, so count from the restart.
         if self
-            .last_failure
+            .restarted
+            .take()
+            .or(self.last_failure)
             .is_some_and(|at| now.saturating_duration_since(at) > TRANSFER_RECOVERY_HEALTHY_RESET)
         {
             self.attempts = 0;
@@ -1220,15 +1284,49 @@ impl TransferRecovery {
             .is_none_or(|at| now.saturating_duration_since(at) > TRANSFER_RECOVERY_HEALTHY_RESET)
     }
 
-    fn take_due(&mut self, now: Instant) -> bool {
-        if self.due.is_some_and(|due| now >= due) {
-            self.due = None;
+    fn schedule_isolated(&mut self, now: Instant) -> Option<(u32, Duration)> {
+        if let Some(step) = self.schedule(now) {
+            return Some(step);
+        }
+        let slow = self.attempts - TRANSFER_RECOVERY_ATTEMPTS;
+        if slow >= SLOW_DISPLAY_ATTEMPTS {
+            return None;
+        }
+        self.attempts += 1;
+        let delay = SLOW_DISPLAY_RETRY * (1 << slow);
+        self.due = Some(now + delay);
+        Some((self.attempts, delay))
+    }
+
+    pub(super) fn open_failed(&mut self, address: u8, now: Instant) -> Option<(u32, Duration)> {
+        self.failed_address = Some(address);
+        self.schedule_isolated(now)
+    }
+
+    pub(super) fn ready_to_open(&mut self, address: u8, now: Instant) -> bool {
+        if self.failed_address.is_some_and(|old| old != address) {
+            *self = Self::default();
+        }
+        if !self.pending {
+            return true;
+        }
+        if self.take_due(now) {
+            self.pending = false;
             return true;
         }
         false
     }
 
-    fn retry_now(&mut self, now: Instant) -> bool {
+    fn take_due(&mut self, now: Instant) -> bool {
+        if self.due.is_some_and(|due| now >= due) {
+            self.due = None;
+            self.restarted = Some(now);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn retry_now(&mut self, now: Instant) -> bool {
         if !self.pending {
             return false;
         }
@@ -1237,8 +1335,15 @@ impl TransferRecovery {
         true
     }
 
+    /// Quick retries are about to run anyway, so only slow or finished ones restart.
+    pub(super) fn retry_if_waiting(&mut self, now: Instant) -> bool {
+        let quick = self.due.is_some() && self.attempts <= TRANSFER_RECOVERY_ATTEMPTS;
+        !quick && self.retry_now(now)
+    }
+
     fn for_replacement(self) -> Self {
         Self {
+            failed_address: None,
             due: None,
             pending: false,
             ..self
@@ -1306,6 +1411,8 @@ impl ActiveTarget {
         let media: Box<dyn FrameSource> = Box::new(NoopFrameSource);
         let recovery_stop = Arc::new(AtomicBool::new(false));
         Self {
+            isolated_address: None,
+            verified_frame: None,
             index,
             key,
             device_identity,
@@ -1335,6 +1442,7 @@ impl ActiveTarget {
             brightness_retries: 0,
             next_brightness_attempt: None,
             transfer_recovery: TransferRecovery::default(),
+            playback_stalled: false,
         }
     }
 
@@ -1685,6 +1793,7 @@ impl ActiveTarget {
 
     fn begin_source_install(&mut self, autonomous: bool) {
         assert!(self.retired_media.is_none());
+        self.verified_frame = None;
         self.media.request_stop();
         self.retired_media = Some(RetiredSource {
             source: std::mem::replace(&mut self.media, Box::new(NoopFrameSource)),
@@ -1755,6 +1864,7 @@ impl ActiveTarget {
                 &failure.message,
             );
             if failure.interrupted {
+                self.playback_stalled = failure.stalled;
                 return Err(self.interrupt_transfer(error));
             }
             self.media_stage = lianli_shared::ipc::MediaRuntimeStage::Failed;
@@ -1770,6 +1880,7 @@ impl ActiveTarget {
             };
             if let Some(failure) = stream_failure {
                 if failure.interrupted {
+                    self.playback_stalled = failure.stalled;
                     return Err(self.interrupt_transfer(failure.message));
                 }
                 self.media_stage = lianli_shared::ipc::MediaRuntimeStage::Failed;
@@ -1810,10 +1921,16 @@ impl ActiveTarget {
             None => return Ok(false),
         };
 
-        let result = if is_static {
-            self.lcd.send_frame_verified(wireless, builder, frame)
-        } else {
-            self.lcd.send_frame(wireless, builder, frame)
+        let result = match (&self.lcd, is_static) {
+            (LcdBackend::WinUsb(sender), true) if self.isolated_address.is_some() => {
+                match VerifiedFrame::poll(&mut self.verified_frame, sender, frame) {
+                    Ok(false) => return Ok(false),
+                    Ok(true) => Ok(()),
+                    Err(error) => Err(error),
+                }
+            }
+            (_, true) => self.lcd.send_frame_verified(wireless, builder, frame),
+            _ => self.lcd.send_frame(wireless, builder, frame),
         };
         match result {
             Ok(()) => {}
@@ -1821,7 +1938,11 @@ impl ActiveTarget {
                 debug!("[devices] LCD[{}] busy, deferring frame send", self.index);
                 return Ok(false);
             }
-            Err(err) if is_transfer_interrupted(&err) => {
+            Err(err)
+                if is_transfer_interrupted(&err)
+                    || (self.isolated_address.is_some()
+                        && lianli_devices::winusb::lcd::lost_lcd_handle(&err)) =>
+            {
                 return Err(self.interrupt_transfer(failure_text(
                     "status.media.frameTransferFailed",
                     "LCD frame transfer failed",
@@ -1880,7 +2001,28 @@ impl ActiveTarget {
     fn interrupt_transfer(&mut self, error: UiText) -> SendError {
         self.media_stage = lianli_shared::ipc::MediaRuntimeStage::Failed;
         self.pause_source();
-        let error = match self.transfer_recovery.schedule(Instant::now()) {
+        let retry = if self.isolated_address.is_some() {
+            self.transfer_recovery.schedule_isolated(Instant::now())
+        } else {
+            self.transfer_recovery.schedule(Instant::now())
+        };
+        let error = match retry {
+            Some((attempt, delay)) if attempt > TRANSFER_RECOVERY_ATTEMPTS => {
+                warn!(
+                    "LCD[{}] still unavailable, retrying in {}s",
+                    self.index,
+                    delay.as_secs()
+                );
+                UiText::new(
+                    UiMessage::new("status.media.recoveryPending")
+                        .param("seconds", delay.as_secs())
+                        .param("error", &error),
+                    format!(
+                        "Display unavailable. Retrying in {} seconds. {error}",
+                        delay.as_secs()
+                    ),
+                )
+            }
             Some((attempt, delay)) => {
                 warn!(
                     "LCD[{}] transfer interrupted; recreating the LCD in {}s (attempt {attempt}/{TRANSFER_RECOVERY_ATTEMPTS})",
@@ -1890,16 +2032,17 @@ impl ActiveTarget {
                 error
             }
             None => {
+                let attempts = self.transfer_recovery.attempts;
                 warn!(
-                    "LCD[{}] transfer interrupted; automatic recovery gave up after {TRANSFER_RECOVERY_ATTEMPTS} attempts",
+                    "LCD[{}] transfer interrupted; automatic recovery gave up after {attempts} attempts",
                     self.index
                 );
                 UiText::new(
                     UiMessage::new("status.media.recoveryGaveUp")
-                        .param("attempts", TRANSFER_RECOVERY_ATTEMPTS)
+                        .param("attempts", attempts)
                         .param("error", &error),
                     format!(
-                        "Automatic LCD recovery gave up after {TRANSFER_RECOVERY_ATTEMPTS} attempts. Use Retry failed media in Installation Health. {error}"
+                        "Automatic LCD recovery gave up after {attempts} attempts. Use Retry failed media in Installation Health. {error}"
                     ),
                 )
             }
@@ -1911,6 +2054,17 @@ impl ActiveTarget {
 
     pub(super) fn due_transfer_recovery(&mut self, now: Instant) -> Option<DaemonEvent> {
         if self.removal.is_some() || !self.transfer_recovery.take_due(now) {
+            return None;
+        }
+        // A panel that still answers recovers from fresh playback without a USB reopen.
+        let stalled = std::mem::take(&mut self.playback_stalled);
+        if stalled && self.isolated_address.is_some() && self.transfer_recovery.attempts == 1 {
+            info!(
+                "[devices] LCD[{}] restarting stalled playback on the open connection",
+                self.index
+            );
+            self.transfer_recovery.pending = false;
+            self.retry_failed_source();
             return None;
         }
         info!(
@@ -1949,6 +2103,16 @@ impl ActiveTarget {
         }
     }
 
+    /// Saving the config also revives a display whose quick retries are spent.
+    pub(super) fn retry_if_waiting(&mut self, now: Instant) {
+        if self.removal.is_none() && self.transfer_recovery.retry_if_waiting(now) {
+            info!(
+                "[devices] LCD[{}] retrying an unavailable display",
+                self.index
+            );
+        }
+    }
+
     /// A wedged LCD is left to its recreation backoff; restarting media in
     /// place cannot reach it.
     pub(super) fn retry_failed_source(&mut self) {
@@ -1979,7 +2143,7 @@ impl ActiveTarget {
         })
     }
 
-    fn request_removal(&mut self) -> Option<std::sync::Weak<()>> {
+    pub(super) fn request_removal(&mut self) -> Option<std::sync::Weak<()>> {
         if self.removal.is_some() {
             return None;
         }
@@ -2710,6 +2874,145 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    fn curve_target(id: &str) -> (ActiveTarget, std::sync::mpsc::Receiver<LcdThreadMsg>) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(2);
+        let asset = Arc::new(MediaAsset {
+            kind: MediaAssetKind::Static {
+                frame: lianli_media::Retained::frame(vec![3, 4]).unwrap(),
+            },
+            config_key: "still".into(),
+            stream_fps: 30.0,
+            hardware_video: false,
+        });
+        let mut target = ActiveTarget::new(
+            0,
+            id.to_string(),
+            LcdBackend::WinUsb(ThreadedWinUsbSender {
+                shares_cooling: false,
+                hs2_oled_curve: true,
+                transport: None,
+                tx,
+                stream_control: Arc::default(),
+                frame_delivery: Arc::default(),
+                deferred_brightness: Arc::default(),
+                closing: Arc::default(),
+                thread: None,
+            }),
+            asset,
+            ScreenInfo::HYDROSHIFT2_OLED_CURVE,
+            false,
+            None,
+        );
+        target.isolated_address = Some(12);
+        (target, rx)
+    }
+
+    #[test]
+    fn curve_still_frame_waits_for_ack_without_blocking_or_resending() {
+        let (mut target, rx) = curve_target("curve");
+        let mut builder = PacketBuilder::new();
+        assert!(matches!(target.send_frame(None, &mut builder), Ok(false)));
+        let LcdThreadMsg::FrameVerified(frame, response) = rx.try_recv().unwrap() else {
+            panic!("missing frame")
+        };
+        assert_eq!(frame, [3, 4]);
+        assert!(matches!(target.send_frame(None, &mut builder), Ok(false)));
+        assert!(rx.try_recv().is_err());
+        assert_eq!(target.frame_counter, 0);
+        response.send(Ok(())).unwrap();
+        assert!(matches!(target.send_frame(None, &mut builder), Ok(true)));
+        assert_eq!(target.frame_counter, 1);
+        assert!(matches!(target.send_frame(None, &mut builder), Ok(false)));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn curve_missing_static_reply_or_lost_handle_schedules_recovery() {
+        for timed_out in [true, false] {
+            let (mut target, rx) = curve_target("curve");
+            let mut builder = PacketBuilder::new();
+            assert!(matches!(target.send_frame(None, &mut builder), Ok(false)));
+            let LcdThreadMsg::FrameVerified(_, response) = rx.try_recv().unwrap() else {
+                panic!("missing frame")
+            };
+            if timed_out {
+                target.verified_frame.as_mut().unwrap().deadline = Instant::now();
+            } else {
+                response
+                    .send(Err(lianli_transport::TransportError::Usb(
+                        rusb::Error::NoDevice,
+                    )
+                    .into()))
+                    .unwrap();
+            }
+            assert!(matches!(
+                target.send_frame(None, &mut builder),
+                Err(SendError::Interrupted(_))
+            ));
+            assert_eq!(target.frame_counter, 0);
+            assert!(target
+                .due_transfer_recovery(Instant::now() + Duration::from_secs(2))
+                .is_some());
+        }
+    }
+
+    #[test]
+    fn manual_curve_retry_retires_only_the_saved_target_and_leaves_other_streams_live() {
+        use crate::service::{media_preparation::MediaTarget, ServiceManager};
+        let dir = tempfile::tempdir().unwrap();
+        let mut service = ServiceManager::new(
+            dir.path().join("config.json"),
+            dir.path().join("daemon.sock"),
+            lianli_shared::daemon::DaemonMode::User,
+        )
+        .unwrap();
+        let id = "hid:1cbe:a068:1-1";
+        let saved = MediaTarget {
+            device_id: id.into(),
+            selection: "serial:1cbe:a068:1-1".into(),
+            screen: ScreenInfo::HYDROSHIFT2_OLED_CURVE,
+        };
+        service.media_targets.insert(0, saved.clone());
+        service.media_asset_targets.insert(0, saved);
+        service.config = Some(lianli_shared::config::AppConfig {
+            lcds: vec![serde_json::from_value(
+                serde_json::json!({"serial": id, "type":"color", "rgb":[1,2,3]}),
+            )
+            .unwrap()],
+            ..Default::default()
+        });
+        let (curve, _rx) = curve_target(id);
+        service.media_requested_keys.push("replacement".into());
+        service.media_assets.insert(0, Arc::clone(&curve.asset));
+        let (mut sibling, sibling_rx) = curve_target("another");
+        sibling.index = 1;
+        service.targets.lock().extend([(0, curve), (1, sibling)]);
+        assert!(service.retry_hs2_display("another").is_err());
+        assert!(service.retry_hs2_display(id).is_err());
+        service.media_requested_keys[0] = "still".into();
+        service.startup_image_quarantine.insert(id.into());
+        assert!(service.retry_hs2_display(id).is_err());
+        assert_eq!(service.targets.lock().len(), 2);
+        service.startup_image_quarantine.clear();
+        service.retry_hs2_display(id).unwrap();
+        assert!(service.retry_hs2_display(id).is_err());
+        assert!(service.display_recovery.busy(id));
+        assert!(!service.config_path.exists());
+        let mut targets = service.targets.lock();
+        assert_eq!(targets.len(), 1);
+        assert!(matches!(
+            targets
+                .get_mut(&1)
+                .unwrap()
+                .send_frame(None, &mut PacketBuilder::new()),
+            Ok(false)
+        ));
+        assert!(matches!(
+            sibling_rx.try_recv(),
+            Ok(LcdThreadMsg::FrameVerified(..))
+        ));
+    }
+
     #[test]
     fn stream_failure_belongs_only_to_its_uncancelled_generation() {
         let control = StreamControl::default();
@@ -2830,6 +3133,31 @@ mod tests {
     }
 
     #[test]
+    fn oled_open_budget_survives_polls_but_a_new_address_can_recover() {
+        let mut now = Instant::now();
+        let mut recovery = TransferRecovery::default();
+        for delay in [1, 2, 4, 8, 16] {
+            recovery.open_failed(12, now);
+            assert!(!recovery.ready_to_open(12, now));
+            now += Duration::from_secs(delay);
+            assert!(recovery.ready_to_open(12, now));
+        }
+        for delay in [60, 120, 240] {
+            recovery.open_failed(12, now);
+            assert!(!recovery.ready_to_open(12, now + Duration::from_secs(delay - 1)));
+            now += Duration::from_secs(delay);
+            assert!(recovery.ready_to_open(12, now));
+        }
+        recovery.open_failed(12, now);
+        assert!(!recovery.ready_to_open(12, now + Duration::from_secs(10)));
+        assert!(recovery.ready_to_open(17, now));
+        recovery.open_failed(17, now);
+        assert!(!recovery.ready_to_open(17, now));
+        assert!(recovery.retry_now(now));
+        assert!(recovery.ready_to_open(17, now));
+    }
+
+    #[test]
     fn transfer_recovery_outlives_a_brief_disappearance_but_not_a_healthy_period() {
         let now = Instant::now();
         let mut recovery = TransferRecovery::default();
@@ -2837,6 +3165,125 @@ mod tests {
         recovery.schedule(now);
         assert!(!recovery.expired(now + Duration::from_secs(5)));
         assert!(recovery.expired(now + TRANSFER_RECOVERY_HEALTHY_RESET + Duration::from_secs(1)));
+    }
+
+    fn stalled_playback() -> StreamFailure {
+        let error = anyhow::anyhow!("LCD buffer did not drain")
+            .context(lianli_devices::winusb::lcd::LcdTransferInterrupted)
+            .context(lianli_devices::winusb::lcd::LcdPlaybackStalled);
+        StreamFailure::from_error("stalled".into(), &error)
+    }
+
+    fn fail_curve_stream(target: &mut ActiveTarget, failure: StreamFailure) {
+        struct LiveStream;
+        impl FrameSource for LiveStream {
+            fn is_autonomous(&self) -> bool {
+                true
+            }
+        }
+        target.media = Box::new(LiveStream);
+        target.media_pending = false;
+        target.media_paused = false;
+        target.media_stage = lianli_shared::ipc::MediaRuntimeStage::AutonomousSourceConfigured;
+        let LcdBackend::WinUsb(sender) = &target.lcd else {
+            unreachable!()
+        };
+        let owner = sender.stream_control.next();
+        sender.stream_control.failed(&owner, failure);
+        assert!(matches!(
+            target.send_frame(None, &mut PacketBuilder::new()),
+            Err(SendError::Interrupted(_))
+        ));
+    }
+
+    #[test]
+    fn a_stalled_curve_restarts_on_its_open_connection_before_it_is_reopened() {
+        let (mut target, rx) = curve_target("curve");
+        fail_curve_stream(&mut target, stalled_playback());
+        assert!(!target.media_pending);
+        assert!(target
+            .due_transfer_recovery(Instant::now() + Duration::from_secs(1))
+            .is_none());
+        assert!(target.media_pending && target.removal.is_none());
+        assert!(matches!(
+            target.send_frame(None, &mut PacketBuilder::new()),
+            Ok(false)
+        ));
+        assert!(matches!(rx.try_recv(), Ok(LcdThreadMsg::FrameVerified(..))));
+        assert!(target
+            .due_transfer_recovery(Instant::now() + Duration::from_secs(60))
+            .is_none());
+
+        fail_curve_stream(&mut target, stalled_playback());
+        assert!(matches!(
+            target.due_transfer_recovery(Instant::now() + Duration::from_secs(2)),
+            Some(DaemonEvent::RemoveFailedLcd { .. })
+        ));
+
+        let (mut broken, _rx) = curve_target("curve");
+        fail_curve_stream(&mut broken, interrupted_transfer());
+        assert!(matches!(
+            broken.due_transfer_recovery(Instant::now() + Duration::from_secs(1)),
+            Some(DaemonEvent::RemoveFailedLcd { .. })
+        ));
+    }
+
+    #[test]
+    fn a_dead_display_is_retried_ten_times_with_growing_gaps_and_then_left_alone() {
+        let mut now = Instant::now();
+        let mut recovery = TransferRecovery::default();
+        for delay in [1, 2, 4, 8, 16, 60, 120, 240, 480, 960] {
+            recovery.open_failed(12, now);
+            assert!(!recovery.ready_to_open(12, now + Duration::from_secs(delay - 1)));
+            now += Duration::from_secs(delay);
+            assert!(recovery.ready_to_open(12, now), "{delay}");
+            now += Duration::from_secs(30);
+        }
+        recovery.open_failed(12, now);
+        assert!(!recovery.ready_to_open(12, now + Duration::from_secs(7 * 86_400)));
+
+        assert!(recovery.retry_if_waiting(now));
+        assert!(recovery.ready_to_open(12, now));
+        recovery.open_failed(12, now);
+        assert!(!recovery.retry_if_waiting(now));
+        assert!(recovery.ready_to_open(17, now));
+    }
+
+    #[test]
+    fn a_display_that_ran_well_after_a_slow_retry_starts_over_with_quick_retries() {
+        let start = Instant::now();
+        let recovered = |ran: u64| {
+            let mut recovery = TransferRecovery {
+                attempts: 9,
+                last_failure: Some(start),
+                due: Some(start + Duration::from_secs(960)),
+                pending: true,
+                ..Default::default()
+            };
+            let restarted = start + Duration::from_secs(960);
+            assert!(recovery.take_due(restarted));
+            let mut recovery = recovery.for_replacement();
+            recovery.schedule_isolated(restarted + Duration::from_secs(ran))
+        };
+        assert_eq!(recovered(60), Some((10, Duration::from_secs(960))));
+        assert_eq!(recovered(301), Some((1, Duration::from_secs(1))));
+    }
+
+    #[test]
+    fn saving_the_config_revives_a_display_that_stopped_retrying() {
+        let (mut target, _rx) = curve_target("curve");
+        fail_curve_stream(&mut target, interrupted_transfer());
+        target.retry_if_waiting(Instant::now());
+        assert!(target.due_transfer_recovery(Instant::now()).is_none());
+
+        target.transfer_recovery = target.take_transfer_recovery().unwrap();
+        target.transfer_recovery.attempts = 10;
+        fail_curve_stream(&mut target, interrupted_transfer());
+        assert!(target
+            .due_transfer_recovery(Instant::now() + Duration::from_secs(86_400))
+            .is_none());
+        target.retry_if_waiting(Instant::now());
+        assert!(target.due_transfer_recovery(Instant::now()).is_some());
     }
 
     #[test]

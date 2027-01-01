@@ -21,6 +21,7 @@ const messages: typeof en = {
     recoveryGaveUp:
       "La recuperación automática del LCD se detuvo tras {attempts} intentos. Usa Reintentar contenido con errores en Estado de la instalación. {error}",
     transferInterrupted: "Se interrumpió la transferencia de paquetes LCD",
+    recoveryPending: "Pantalla no disponible. Se reintentará en {seconds} segundos. {error}",
     usbTransferFailed: "Falló la transferencia USB después de tres intentos: {error}",
     playbackFailed: "Falló la reproducción de contenido: {error}",
   },

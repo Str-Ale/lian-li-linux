@@ -105,6 +105,9 @@ const messages: typeof en = {
     checkRunning: "运行时安装检查已在进行中。请稍后重新检查",
   },
   recovery: {
+    hs2Unavailable: "请选择已连接且处于 LCD 模式的 HydroShift II OLED Curve 屏幕，并确保已为该屏幕保存素材。",
+    hs2Busy: "屏幕或守护进程正忙。请稍后重试。",
+    hs2Unconfirmed: "无法确认屏幕重试请求。请先查看屏幕再重试。",
     noStartupBlock: "此 LCD 没有启动画面恢复锁定。请刷新其状态",
     clearNotAccepted: "守护进程在接受清除恢复状态的请求前已停止",
     noFailedMedia: "没有可重试的失败媒体。请刷新其状态",

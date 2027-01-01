@@ -103,6 +103,9 @@ export default {
     checkRunning: "A runtime installation check is already running. Recheck shortly",
   },
   recovery: {
+    hs2Unavailable: "Select a connected HydroShift II OLED Curve display with saved media in LCD mode.",
+    hs2Busy: "The display or daemon is busy. Wait a moment and try again.",
+    hs2Unconfirmed: "Could not confirm the display retry. Check the display before trying again.",
     noStartupBlock: "This LCD has no startup recovery block. Refresh its status",
     clearNotAccepted: "The daemon stopped before accepting recovery clearance",
     noFailedMedia: "No failed media is available to retry. Refresh its status",

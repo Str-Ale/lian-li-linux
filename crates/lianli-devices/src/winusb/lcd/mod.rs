@@ -29,14 +29,24 @@ mod trait_;
 
 pub use self::core::{lost_lcd_handle, LcdLink, PendingCmd, SharedTransport};
 pub use self::overlay::OverlayPusher;
-pub use self::playback::{LcdRediscoveryRequired, LcdTransferInterrupted};
+pub use self::playback::{LcdPlaybackStalled, LcdRediscoveryRequired, LcdTransferInterrupted};
 use self::trait_::BoxedWinUsbLcd;
 
 pub struct WinUsbLcdDevice(BoxedWinUsbLcd, u16);
 
 impl WinUsbLcdDevice {
+    pub fn open_isolated(device: Device<UsbContext>, cancelled: impl Fn() -> bool) -> Result<Self> {
+        let descriptor = device.device_descriptor()?;
+        let pid = descriptor.product_id();
+        anyhow::ensure!(
+            isolated_panel(descriptor.vendor_id(), pid),
+            "Expected a HydroShift II OLED Curve or Flex LCD"
+        );
+        Ok(Self(make_device(device, pid, cancelled)?, pid))
+    }
+
     pub fn open(device: Device<UsbContext>, pid: u16) -> Result<Self> {
-        Ok(Self(make_device(device, pid)?, pid))
+        Ok(Self(make_device(device, pid, || false)?, pid))
     }
 
     pub fn from_shared_transport(transport: SharedTransport, pid: u16) -> Result<Self> {
@@ -118,12 +128,16 @@ impl WinUsbLcdDevice {
 
     pub fn send_frame(&mut self, frame: &[u8]) -> Result<()> {
         self.shared_transport().ensure_storage_ready()?;
-        self.0.send_frame(frame)
+        self.0
+            .send_frame(frame)
+            .map_err(|error| core::isolated_transfer_error(self.0.screen_info(), error, None))
     }
 
     pub fn send_frame_verified(&mut self, frame: &[u8]) -> Result<()> {
         self.shared_transport().ensure_storage_ready()?;
-        self.0.send_frame_verified(frame)
+        self.0
+            .send_frame_verified(frame)
+            .map_err(|error| core::isolated_transfer_error(self.0.screen_info(), error, None))
     }
 
     pub fn set_brightness_val(&mut self, brightness: u8) -> Result<()> {
@@ -144,7 +158,9 @@ impl WinUsbLcdDevice {
         fps: f32,
     ) -> Result<()> {
         self.shared_transport().ensure_storage_ready()?;
-        self.0.stream_h264(path, looping, stop, fps)
+        self.0
+            .stream_h264(path, looping, stop, fps)
+            .map_err(|error| core::isolated_transfer_error(self.0.screen_info(), error, Some(stop)))
     }
 
     pub fn stream_curve_theme(
@@ -158,6 +174,7 @@ impl WinUsbLcdDevice {
         self.shared_transport().ensure_storage_ready()?;
         self.0
             .stream_curve_theme(path, looping, stop, fps, hide_ranges)
+            .map_err(|error| core::isolated_transfer_error(self.0.screen_info(), error, Some(stop)))
     }
 
     pub fn observe_h264_transfer(
@@ -174,7 +191,9 @@ impl WinUsbLcdDevice {
         fps: f32,
     ) -> Result<()> {
         self.shared_transport().ensure_storage_ready()?;
-        self.0.stream_h264_reader(reader, stop, fps)
+        self.0
+            .stream_h264_reader(reader, stop, fps)
+            .map_err(|error| core::isolated_transfer_error(self.0.screen_info(), error, Some(stop)))
     }
 }
 
@@ -205,15 +224,21 @@ impl LcdDevice for WinUsbLcdDevice {
 
     fn initialize(&mut self) -> Result<()> {
         self.shared_transport().ensure_storage_ready()?;
-        self.0.initialize()
+        self.0
+            .initialize()
+            .map_err(|error| core::isolated_transfer_error(self.0.screen_info(), error, None))
     }
 }
 
-fn make_device(device: Device<UsbContext>, pid: u16) -> Result<BoxedWinUsbLcd> {
+fn make_device(
+    device: Device<UsbContext>,
+    pid: u16,
+    cancelled: impl Fn() -> bool,
+) -> Result<BoxedWinUsbLcd> {
     let (screen, _family, name) = screen_for_pid(pid)
         .ok_or_else(|| anyhow::anyhow!("unknown WinUSB LCD PID {:#06x}", pid))?;
     match pid {
-        0xA068 => hs2_oled::boxed(device, screen, name),
+        0xA068 => hs2_oled::boxed(device, screen, name, cancelled),
         0xA021 | 0xA034 => h2_lcd::boxed(device, screen, name),
         0xA065 => base::boxed(device, screen, name),
         0xA088 | 0xA092 | 0xA018 | 0xA019 => slv3::boxed(
@@ -222,6 +247,7 @@ fn make_device(device: Device<UsbContext>, pid: u16) -> Result<BoxedWinUsbLcd> {
             name,
             supports_stop_play(pid),
             is_flex_panel(pid),
+            cancelled,
         ),
         _ => bail!("no WinUSB LCD variant for PID {:#06x}", pid),
     }
@@ -229,6 +255,10 @@ fn make_device(device: Device<UsbContext>, pid: u16) -> Result<BoxedWinUsbLcd> {
 
 fn is_flex_panel(pid: u16) -> bool {
     matches!(pid, 0xA018 | 0xA019)
+}
+
+fn isolated_panel(vid: u16, pid: u16) -> bool {
+    vid == 0x1cbe && (pid == 0xa068 || is_flex_panel(pid))
 }
 
 fn supports_stop_play(pid: u16) -> bool {
@@ -332,5 +362,21 @@ pub(crate) fn screen_for_pid(pid: u16) -> Option<(ScreenInfo, DeviceFamily, &'st
             "HydroShift II OLED Curve",
         )),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolated_open_is_limited_to_the_curve_and_flex_panels() {
+        for pid in [0xa068, 0xa018, 0xa019] {
+            assert!(isolated_panel(0x1cbe, pid));
+            assert!(!isolated_panel(0x0416, pid));
+        }
+        for pid in [0xa021, 0xa034, 0xa065, 0xa088, 0xa092, 0x8051, 0x0104] {
+            assert!(!isolated_panel(0x1cbe, pid));
+        }
     }
 }

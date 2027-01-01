@@ -408,17 +408,42 @@ processes. Closing the dialog without choosing a file cancels saving.
 
 ## Devices or LCD media are missing
 
+Wired controllers have separate retry budgets. A busy controller gets up to
+18 further attempts, starting after one second and backing off to 16 seconds,
+then one attempt every 60 seconds. The daemon keeps healthy controllers open and
+continues their cooling loops while waiting. A controller that returns at a new
+USB address starts with a fresh retry budget, even if its saved port assignment
+stays the same. One that drops again within five minutes of opening continues its
+backoff. Fan commands are sent separately to each wired controller, so one that
+stops answering does not delay the others.
+
+For a HydroShift II OLED Curve in USB media mode, and for TL Flex and SL-INF Flex
+fan LCDs, the daemon retries interrupted transfers and recoverable setup timeouts
+on the affected display only. On the Curve this includes missing buffer feedback.
+If the panel still answers but has stopped playing, the first attempt restarts
+playback on the open connection. Later attempts reopen the display.
+The first five retry delays are 1, 2, 4, 8 and 16 seconds, followed by 1, 2, 4, 8
+and 16 minutes. Automatic retries then stop. Saving the settings, waking the
+computer from sleep or reconnecting the display starts them again. Releasing the
+old USB handle, rediscovery and initialization can take additional time. If the
+Curve's picture stays frozen, select
+**LCD → Screen → Retry this display** on its saved entry. This reconnects only that
+display and restarts its saved media. It also works when the panel accepts transfers
+without updating the picture. The daemon cannot see the picture, so check the screen
+after the request is accepted.
+
 For TL and SL-INF Flex receivers, and wireless SL, TL, TL Flex and SL-INF Flex
-fan LCD groups, the daemon automatically attempts recovery when fewer LCD USB
-devices appear than the receiver reports. This includes completely missing groups.
-Recovery requires an unambiguous USB hub mapping; wireless groups also need their
+fan LCD groups, the daemon also attempts a group reboot when none of the LCD USB
+devices reported by the receiver appear. If only some are missing, it leaves the
+group alone because a reboot would interrupt the screens that still work.
+A group reboot requires an unambiguous USB hub mapping; wireless groups also need their
 USB companion's MAC address to match a bound receiver.
 
 The existing USB scan runs every ten seconds. After a ten-second discovery grace,
-the daemon stops playback on that group, sends its LCD reboot command and allows
-six seconds for rediscovery. A group gets at most two attempts while its receiver
-remains connected, at least thirty seconds apart. Other groups keep playing.
-If the group remains incomplete, check USB and power connections and power-cycle
+the daemon sends the group's LCD reboot command and allows six seconds for
+rediscovery. A group gets at most two attempts, at least thirty seconds apart.
+The count resets after all its screens have been present for thirty seconds.
+Other groups keep playing. If screens are still missing, check USB and power connections and power-cycle
 it. Recovery does not reset the USB hub or change wireless binding.
 
 **Hardware owner unreachable** means a process holds the hardware lock but the

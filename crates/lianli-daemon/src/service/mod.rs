@@ -18,6 +18,7 @@ use runtime::LcdBackend;
 
 mod aio_lcd_firmware;
 mod display_mode;
+mod display_recovery;
 mod init;
 mod lcd_group_recovery;
 mod lifecycle_monitor;
@@ -38,6 +39,8 @@ mod sync;
 mod theme3d_source;
 mod usb_rescan;
 mod wired_identity;
+mod wired_recovery;
+mod wired_telemetry;
 mod wireless_rebind;
 mod wireless_recovery;
 
@@ -67,6 +70,7 @@ fn event_label(event: &DaemonEvent) -> &'static str {
         DaemonEvent::RecreateMedia { .. } => "RecreateMedia",
         DaemonEvent::RemoveFailedLcd { .. } => "RemoveFailedLcd",
         DaemonEvent::RetryDesktopDisplay { .. } => "RetryDesktopDisplay",
+        DaemonEvent::RetryHs2Display { .. } => "RetryHs2Display",
         DaemonEvent::MediaPlaybackStopped { .. } => "MediaPlaybackStopped",
         DaemonEvent::ResyncWirelessRgb => "ResyncWirelessRgb",
         DaemonEvent::LcdInitComplete { .. } => "LcdInitComplete",
@@ -156,6 +160,8 @@ pub enum DaemonEvent {
     DevicePoll,
     DisplaySwitch {
         device_id: String,
+        deadline: Instant,
+        reply: std::sync::mpsc::SyncSender<bool>,
     }, // LCD→Desktop. Handled by main event loop.
     DisplaySwitchToLcd {
         device_id: String,
@@ -180,6 +186,11 @@ pub enum DaemonEvent {
         bus: u8,
         address: u8,
         product_id: u16,
+    },
+    RetryHs2Display {
+        device_id: String,
+        deadline: Instant,
+        reply: std::sync::mpsc::SyncSender<Result<()>>,
     },
     MediaPlaybackStopped {
         target_index: usize,
@@ -277,6 +288,7 @@ pub struct ServiceManager {
     tx: Option<Sender<DaemonEvent>>,
     mode_switch_suppression: HashMap<String, Instant>,
     lcd_transfer_recovery: HashMap<String, runtime::TransferRecovery>,
+    display_recovery: display_recovery::DisplayRecovery,
     post_switch_refresh: display_mode::PostSwitchRefresh,
     usb_rescan: usb_rescan::UsbRescanPolicy,
     display_switch: Option<display_mode::DisplaySwitch>,
@@ -355,6 +367,7 @@ impl ServiceManager {
             tx: None,
             mode_switch_suppression: HashMap::new(),
             lcd_transfer_recovery: HashMap::new(),
+            display_recovery: Default::default(),
             post_switch_refresh: display_mode::PostSwitchRefresh::default(),
             usb_rescan: usb_rescan::UsbRescanPolicy::default(),
             display_switch: None,
@@ -368,10 +381,6 @@ impl ServiceManager {
             cleaner_reload_pending: false,
             lcd_group_recovery: Default::default(),
         })
-    }
-
-    fn rusb_device_id(det: &lianli_devices::detect::DetectedDevice) -> String {
-        det.device_id()
     }
 
     /// Process deferred firmware reads for AIO LCD devices.
@@ -885,8 +894,14 @@ impl ServiceManager {
                         );
                     }
                 }
-                DaemonEvent::DisplaySwitch { device_id } => {
-                    self.handle_display_switch_to_desktop(&device_id);
+                DaemonEvent::DisplaySwitch {
+                    device_id,
+                    deadline,
+                    reply,
+                } => {
+                    let accepted = Instant::now() < deadline
+                        && self.handle_display_switch_to_desktop(&device_id);
+                    let _ = reply.try_send(accepted);
                 }
                 DaemonEvent::DisplaySwitchToLcd { device_id, pid } => {
                     self.handle_display_switch_to_lcd(&device_id, pid);
@@ -975,6 +990,7 @@ impl ServiceManager {
                         }
                         self.sync_ipc_state();
 
+                        self.retry_waiting_displays();
                         self.device_poll();
                     }
                 }
@@ -1036,6 +1052,21 @@ impl ServiceManager {
                 } => {
                     self.desktop_displays.retry((bus, address), product_id);
                 }
+                DaemonEvent::RetryHs2Display {
+                    device_id,
+                    deadline,
+                    reply,
+                } => {
+                    let result = if Instant::now() >= deadline {
+                        Err(crate::ipc::lcd::hs2_retry_busy())
+                    } else {
+                        self.retry_hs2_display(&device_id)
+                    };
+                    if result.is_ok() {
+                        stream_worker.wake();
+                    }
+                    let _ = reply.try_send(result);
+                }
                 DaemonEvent::RemoveFailedLcd {
                     target_index,
                     removal,
@@ -1059,7 +1090,7 @@ impl ServiceManager {
                                 .insert(target.device_identity.clone(), recovery);
                         }
                         self.record_playback_failure(target_index, &key, error);
-                        drop(target);
+                        self.display_recovery.retire(target);
                     }
                 }
                 DaemonEvent::RecreateMedia {
@@ -1211,6 +1242,7 @@ impl ServiceManager {
                     self.restart_fan_control();
                     self.start_aio_control();
                     self.sync_ipc_state();
+                    self.retry_waiting_displays();
                     info!("Device state re-applied after resume");
                 }
             }

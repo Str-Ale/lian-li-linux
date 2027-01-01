@@ -60,6 +60,7 @@ pub struct RgbController {
     openrgb_server_enabled: bool,
     thermal_override: crate::thermal_alert::SharedThermalAlert,
     thermal_last_color: Option<[u8; 3]>,
+    thermal_pending: std::collections::HashSet<String>,
     last_direct: HashMap<(String, u8), Vec<[u8; 3]>>,
     last_group_effects: HashMap<String, Vec<RgbEffect>>,
     capabilities_revision: Arc<AtomicU64>,
@@ -93,6 +94,7 @@ impl RgbController {
             openrgb_server_enabled: false,
             thermal_override: crate::thermal_alert::new_shared(),
             thermal_last_color: None,
+            thermal_pending: Default::default(),
             last_direct: HashMap::new(),
             last_group_effects: HashMap::new(),
             capabilities_revision: Arc::new(AtomicU64::new(0)),
@@ -140,6 +142,7 @@ impl RgbController {
         self.wired_renderer.clear();
         self.applied.clear();
         self.thermal_last_color = None;
+        self.thermal_pending.clear();
     }
 
     pub fn set_thermal_override(&mut self, state: crate::thermal_alert::SharedThermalAlert) {
@@ -168,15 +171,22 @@ impl RgbController {
             return false;
         }
         let color = *self.thermal_override.lock();
-        if color != self.thermal_last_color {
-            self.clear_pending();
-            self.mb_sync_state.clear();
+        let changed = color != self.thermal_last_color;
+        if changed || !self.thermal_pending.is_empty() {
+            let pending = std::mem::take(&mut self.thermal_pending);
+            if changed {
+                self.clear_pending();
+                self.mb_sync_state.clear();
+            }
             if let Some(color) = color {
                 let effect = RgbEffect {
                     colors: vec![color],
                     ..Default::default()
                 };
                 for cap in self.exposed_capabilities() {
+                    if !changed && !pending.contains(&cap.device_id) {
+                        continue;
+                    }
                     if self.software_controlled(&cap.device_id) {
                         let mut state = RenderState::new(
                             cap.zones.iter().map(|z| z.led_count as usize).collect(),
@@ -349,6 +359,7 @@ impl RgbController {
         self.wireless = wireless;
     }
 
+    #[cfg(test)]
     pub fn drain_wired(&mut self) -> HashMap<String, Arc<dyn RgbDevice>> {
         self.capabilities_changed();
         self.last_group_effects.clear();
@@ -356,6 +367,7 @@ impl RgbController {
         std::mem::take(&mut self.wired)
     }
 
+    #[cfg(test)]
     pub fn replace_wired(&mut self, wired: HashMap<String, Arc<dyn RgbDevice>>) {
         self.delivery_generations
             .retain(|id, _| wired.contains_key(id));
@@ -375,8 +387,47 @@ impl RgbController {
         });
     }
 
-    pub fn retain_wired(&mut self, present: &std::collections::HashSet<String>) {
-        self.capabilities_changed();
+    fn forget_wired_state(&mut self, id: &str) {
+        self.thermal_pending.remove(id);
+        self.delivery_generations.remove(id);
+        self.last_group_effects.remove(id);
+        if self.sync_active.remove(id) {
+            self.sync_signature = None;
+            self.sync_clock.clear();
+        }
+        self.wired_renderer.remove(id);
+        self.applied.remove(id);
+        self.configured.remove(id);
+        self.rendered.remove(id);
+        self.mb_sync_state.remove(id);
+        self.last_direct.retain(|(device, _), _| device != id);
+        self.configured_direct_colors
+            .retain(|(device, _), _| device != id);
+    }
+
+    pub fn add_wired(&mut self, wired: HashMap<String, Arc<dyn RgbDevice>>) {
+        let mut changed = false;
+        for (id, device) in wired {
+            if self
+                .wired
+                .get(&id)
+                .is_some_and(|old| Arc::ptr_eq(old, &device))
+            {
+                continue;
+            }
+            self.forget_wired_state(&id);
+            if self.thermal_last_color.is_some() {
+                self.thermal_pending.insert(id.clone());
+            }
+            self.wired.insert(id, device);
+            changed = true;
+        }
+        if changed {
+            self.capabilities_changed();
+        }
+    }
+
+    pub fn retain_wired(&mut self, present: &std::collections::HashSet<String>) -> bool {
         let previous: Vec<_> = self.wired.keys().cloned().collect();
         self.wired.retain(|id, _| {
             present.iter().any(|base| {
@@ -386,22 +437,16 @@ impl RgbController {
                         .is_some_and(|suffix| suffix.starts_with(':'))
             })
         });
+        if self.wired.len() == previous.len() {
+            return false;
+        }
+        self.capabilities_changed();
         for id in previous {
             if !self.wired.contains_key(&id) {
-                self.delivery_generations.remove(&id);
-                self.last_group_effects.remove(&id);
-                self.sync_signature = None;
-                self.sync_clock.clear();
-                self.wired_renderer.remove(&id);
-                self.applied.remove(&id);
-                self.configured.remove(&id);
-                self.rendered.remove(&id);
-                self.mb_sync_state.remove(&id);
-                self.last_direct.retain(|(device, _), _| device != &id);
-                self.configured_direct_colors
-                    .retain(|(device, _), _| device != &id);
+                self.forget_wired_state(&id);
             }
         }
+        true
     }
 
     pub fn refresh_wireless_devices(&mut self) {

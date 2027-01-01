@@ -1,5 +1,6 @@
 use super::cooling::{
     current_curve_temperatures, curve_sources, mark_evaluated, FirstSamples, TemperatureState,
+    WiredFans,
 };
 use crate::service::suspend::ResumeWatch;
 use lianli_devices::traits::FanDevice;
@@ -51,7 +52,6 @@ impl Default for SensorCache {
 
 pub struct AioController {
     wireless: Arc<WirelessController>,
-    wired: Arc<HashMap<String, Box<dyn FanDevice>>>,
     state: Arc<Mutex<State>>,
     stop_flag: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
@@ -59,7 +59,8 @@ pub struct AioController {
 }
 
 struct State {
-    config: AppConfig,
+    config: Arc<AppConfig>,
+    wired: Arc<WiredFans>,
     needs_reinit: bool,
 }
 
@@ -100,7 +101,7 @@ fn software_cooling_configured(config: &AppConfig, device_id: &str) -> bool {
         })
 }
 
-fn update_cooling_ownership(wired: &HashMap<String, Box<dyn FanDevice>>, config: &AppConfig) {
+fn update_cooling_ownership(wired: &WiredFans, config: &AppConfig) {
     for (id, device) in wired {
         device.set_software_cooling_active(software_cooling_configured(config, id));
     }
@@ -109,15 +110,15 @@ fn update_cooling_ownership(wired: &HashMap<String, Box<dyn FanDevice>>, config:
 impl AioController {
     pub fn new(
         wireless: Arc<WirelessController>,
-        wired: Arc<HashMap<String, Box<dyn FanDevice>>>,
+        wired: Arc<WiredFans>,
         config: AppConfig,
     ) -> Self {
         update_cooling_ownership(&wired, &config);
         Self {
             wireless,
-            wired,
             state: Arc::new(Mutex::new(State {
-                config,
+                config: Arc::new(config),
+                wired,
                 needs_reinit: false,
             })),
             stop_flag: Arc::new(AtomicBool::new(false)),
@@ -131,10 +132,18 @@ impl AioController {
     }
 
     pub fn set_config(&self, config: AppConfig) {
+        let wired = Arc::clone(&self.state.lock().wired);
+        update_cooling_ownership(&wired, &config);
         let mut state = self.state.lock();
-        update_cooling_ownership(&self.wired, &config);
-        state.config = config;
+        state.config = Arc::new(config);
         state.needs_reinit = true;
+    }
+
+    pub fn replace_wired(&mut self, wired: Arc<WiredFans>) {
+        let config = Arc::clone(&self.state.lock().config);
+        update_cooling_ownership(&wired, &config);
+        let previous = std::mem::replace(&mut self.state.lock().wired, wired);
+        drop(previous);
     }
 
     pub fn start(&mut self) {
@@ -142,12 +151,11 @@ impl AioController {
             return;
         }
         let wireless = Arc::clone(&self.wireless);
-        let wired = Arc::clone(&self.wired);
         let state = Arc::clone(&self.state);
         let stop = Arc::clone(&self.stop_flag);
         let curve_temperatures = Arc::clone(&self.curve_temperatures);
         self.thread = Some(thread::spawn(move || {
-            run(wireless, wired, state, stop, curve_temperatures)
+            run(wireless, state, stop, curve_temperatures)
         }));
     }
 
@@ -170,7 +178,6 @@ impl Drop for AioController {
 
 fn run(
     wireless: Arc<WirelessController>,
-    wired: Arc<HashMap<String, Box<dyn FanDevice>>>,
     state: Arc<Mutex<State>>,
     stop_flag: Arc<AtomicBool>,
     curve_temperatures: Arc<Mutex<HashMap<String, CurveTemperature>>>,
@@ -178,18 +185,13 @@ fn run(
     let all_sensors = enumerate_sensors();
     let mut sensor_cache = SensorCache::default();
     let mut wireless_state = WirelessAioState::default();
-    let present: HashSet<String> = wired
-        .keys()
-        .cloned()
-        .chain(
-            wireless
-                .devices()
-                .iter()
-                .filter(|device| device.is_aio())
-                .map(|device| format!("wireless:{}", device.mac_str())),
-        )
-        .collect();
     let wait_for_samples = |sensor_cache: &mut SensorCache| {
+        let wireless_ids: HashSet<_> = wireless
+            .devices()
+            .iter()
+            .filter(|device| device.is_aio())
+            .map(|device| format!("wireless:{}", device.mac_str()))
+            .collect();
         let mut first_samples = {
             let state = state.lock();
             let cfg = &state.config;
@@ -197,7 +199,9 @@ fn run(
                 curve_sources(
                     cfg.aio
                         .iter()
-                        .filter(|(id, _)| present.contains(*id))
+                        .filter(|(id, _)| {
+                            state.wired.contains_key(*id) || wireless_ids.contains(*id)
+                        })
                         .flat_map(|(_, aio)| {
                             std::iter::once(&aio.pump_speed).chain(&aio.fan_speeds)
                         }),
@@ -226,13 +230,13 @@ fn run(
         }
         sensor_cache.tick = Instant::now();
         sensor_cache.evaluated_curves.clear();
-        let cfg = {
+        let (cfg, wired) = {
             let mut s = state.lock();
             if s.needs_reinit {
                 wireless_state.switched.clear();
                 s.needs_reinit = false;
             }
-            s.config.clone()
+            (Arc::clone(&s.config), Arc::clone(&s.wired))
         };
         let curves: HashMap<String, FanCurve> = cfg
             .fan_curves
@@ -259,6 +263,7 @@ fn run(
             &mut sensor_cache,
             &all_sensors,
         );
+        drop(wired);
 
         sensor_cache
             .temperatures
@@ -403,7 +408,7 @@ fn control_wireless(
 }
 
 fn control_wired(
-    wired: &HashMap<String, Box<dyn FanDevice>>,
+    wired: &WiredFans,
     aio_macs: &HashSet<[u8; 6]>,
     cfg: &AppConfig,
     curves: &HashMap<String, FanCurve>,
@@ -785,9 +790,13 @@ mod tests {
         count: u8,
         writes: Mutex<Vec<(u8, u8)>>,
         sync: Option<Mutex<Vec<(u8, bool)>>>,
+        active: AtomicBool,
     }
 
     impl FanDevice for SelectedFan {
+        fn set_software_cooling_active(&self, active: bool) {
+            self.active.store(active, Ordering::Relaxed);
+        }
         fn set_fan_speed(&self, slot: u8, duty: u8) -> anyhow::Result<()> {
             self.writes.lock().push((slot, duty));
             Ok(())
@@ -815,6 +824,34 @@ mod tests {
     }
 
     #[test]
+    fn late_wired_pump_inherits_software_control_and_releases_on_removal() {
+        let mut config = AppConfig::default();
+        config.aio.insert(
+            "pump".into(),
+            AioConfig {
+                pump_speed: FanSpeed::Constant(180),
+                ..Default::default()
+            },
+        );
+        let mut controller =
+            AioController::new(Arc::new(WirelessController::new()), Arc::default(), config);
+        let pump = Arc::new(SelectedFan {
+            count: 1,
+            writes: Mutex::new(Vec::new()),
+            sync: None,
+            active: AtomicBool::new(false),
+        });
+        let mut devices = WiredFans::new();
+        devices.insert("pump".into(), pump.clone());
+        controller.replace_wired(Arc::new(devices));
+        assert!(pump.active.load(Ordering::Relaxed));
+        controller.set_config(AppConfig::default());
+        assert!(!pump.active.load(Ordering::Relaxed));
+        controller.replace_wired(Arc::default());
+        assert_eq!(Arc::strong_count(&pump), 1);
+    }
+
+    #[test]
     fn wired_fallback_skips_off_sync_and_padding_slots() {
         let mut config = AioConfig {
             fan_speeds: [
@@ -829,6 +866,7 @@ mod tests {
             count: 1,
             writes: Mutex::new(Vec::new()),
             sync: None,
+            active: AtomicBool::new(false),
         };
         let (mut cache, sensors) = fresh_cache();
         apply_wired_fans(
@@ -878,6 +916,7 @@ mod tests {
             count: 1,
             writes: Mutex::new(Vec::new()),
             sync: Some(Mutex::new(Vec::new())),
+            active: AtomicBool::new(false),
         };
         let config = AioConfig {
             fan_speeds: std::array::from_fn(|_| FanSpeed::Curve("__mb_sync__".into())),

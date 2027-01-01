@@ -274,6 +274,9 @@ impl FanDevice for WiredReceiverController {
     }
 
     fn set_wireless_bound(&self, bound: bool) {
+        if self.is_wireless.load(Ordering::Relaxed) == bound {
+            return;
+        }
         let mut cached = self.fan_pwm.lock();
         if self.is_wireless.load(Ordering::Relaxed) != bound {
             *cached = None;

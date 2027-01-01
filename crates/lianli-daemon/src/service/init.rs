@@ -1,5 +1,6 @@
 use super::{DaemonEvent, ServiceManager, SignalMonitor};
 use crate::controllers::aio::AioController;
+use crate::controllers::cooling::WiredFans;
 use crate::controllers::fan::FanController;
 use crate::controllers::rgb::RgbController;
 use crate::ipc;
@@ -9,7 +10,6 @@ use crate::template_store;
 use lianli_devices::crypto::PacketBuilder;
 use lianli_devices::detect::{enumerate_devices, DetectedDevice};
 use lianli_devices::registry;
-use lianli_devices::traits::FanDevice;
 use lianli_shared::config::{AppConfig, HidBackend};
 use lianli_shared::device_id::DeviceFamily;
 use lianli_shared::ipc::DeviceInfo;
@@ -18,9 +18,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
-use tracing::{debug, info, warn};
-
-const MAX_INIT_RETRIES: u32 = 18;
+use tracing::{info, warn};
 
 impl ServiceManager {
     pub(super) fn initialize_runtime(&mut self, tx: Sender<DaemonEvent>, signals: &SignalMonitor) {
@@ -53,7 +51,7 @@ impl ServiceManager {
         if signals.requested() {
             return;
         }
-        self.init_wired_devices();
+        self.refresh_wired(true);
         if signals.requested() {
             return;
         }
@@ -201,121 +199,10 @@ impl ServiceManager {
         }
     }
 
-    /// One enumeration snapshot with the derived id and topology sets.
-    /// Callers must treat `Err` as "poll skipped", never as "no devices".
-    fn snapshot_wired(&self) -> Result<(HashSet<String>, HashSet<String>), anyhow::Error> {
-        fn is_wired_controller(family: DeviceFamily) -> bool {
-            lianli_shared::device_id::uses_hid(family)
-                || registry::driver_for_family(family).is_some()
-        }
-        let usb_devs = enumerate_devices()?;
-        let mut ids = HashSet::new();
-        let mut topos = HashSet::new();
-        for det in usb_devs
-            .iter()
-            .filter(|det| is_wired_controller(det.family))
-        {
-            ids.insert(Self::rusb_device_id(det));
-            topos.insert(format!("{}:{}", det.bus, det.topology_key()));
-        }
-        Ok((ids, topos))
-    }
-
     pub(super) fn check_wired_hotplug(&mut self) {
-        if self.startup_image_job.is_some() || self.lcd_group_recovery.busy() {
-            return;
+        if self.startup_image_job.is_none() {
+            self.refresh_wired(false);
         }
-        let (current_ids, current_topos) = match self.snapshot_wired() {
-            Ok(sets) => sets,
-            Err(e) => {
-                warn!("Wired enumeration failed, skipping hotplug poll: {e}");
-                return;
-            }
-        };
-        let topology_changed = current_topos != self.registry.last_wired_topos;
-        let identities_changed = current_ids != self.registry.last_wired_ids;
-        let reset_device_returned = lost_device_returned(&self.registry.fan_devices, &current_ids);
-        if topology_changed || identities_changed || reset_device_returned {
-            let added = current_topos
-                .difference(&self.registry.last_wired_topos)
-                .count();
-            let removed = self
-                .registry
-                .last_wired_topos
-                .difference(&current_topos)
-                .count();
-            let id_added = current_ids
-                .difference(&self.registry.last_wired_ids)
-                .count();
-            let id_removed = self
-                .registry
-                .last_wired_ids
-                .difference(&current_ids)
-                .count();
-            let now = std::time::Instant::now();
-            const MIN_REINIT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
-            if let Some(last) = self.registry.last_reinit {
-                if now.duration_since(last) < MIN_REINIT_INTERVAL {
-                    debug!(
-                        "Wired device set changed (topology +{added} -{removed}, identity +{id_added} -{id_removed}) \
-                         but re-init rate-limited"
-                    );
-                    return;
-                }
-            }
-            self.registry.last_reinit = Some(now);
-            info!(
-                "Wired device set changed (topology +{added} -{removed}, identity +{id_added} -{id_removed}, reset device returned: {reset_device_returned}): re-initializing"
-            );
-
-            // stop controllers first, they hold Arcs into fan_devices
-            if let Some(controller) = self.controllers.fan.take() {
-                controller.stop();
-            }
-            if let Some(controller) = self.controllers.aio.take() {
-                controller.stop();
-            }
-            self.registry
-                .hid_backends
-                .retain(|k, _| current_ids.contains(k));
-            self.registry
-                .usb_backends
-                .retain(|k, _| current_ids.contains(k));
-            self.registry
-                .aio_lcd_devices
-                .retain(|k, _| current_ids.contains(k));
-            self.registry.v2_hid_entries.clear();
-            self.init_wired_devices();
-            self.start_fan_control();
-            self.start_aio_control();
-            return;
-        }
-
-        let pending: HashSet<String> = self
-            .registry
-            .failed_open_ids
-            .intersection(&current_ids)
-            .cloned()
-            .collect();
-        if pending.is_empty() || self.registry.init_retry_count >= MAX_INIT_RETRIES {
-            return;
-        }
-        self.registry.init_retry_count += 1;
-        info!(
-            "Retrying {} device(s) that failed to open (attempt {}/{})",
-            pending.len(),
-            self.registry.init_retry_count,
-            MAX_INIT_RETRIES
-        );
-        if let Some(controller) = self.controllers.fan.take() {
-            controller.stop();
-        }
-        if let Some(controller) = self.controllers.aio.take() {
-            controller.stop();
-        }
-        self.init_wired_devices();
-        self.start_fan_control();
-        self.start_aio_control();
     }
 
     pub(super) fn hid_backend(&self) -> HidBackend {
@@ -335,253 +222,244 @@ impl ServiceManager {
         }
     }
 
-    /// Initialize all wired USB devices (fan + RGB + LCD + AIO) via the
-    /// [`registry`] dispatch table. Each device is opened on its own thread
-    /// with a timeout so that one unresponsive controller cannot block the
-    /// rest of the daemon. Devices that time out are skipped and will be
-    /// retried by the hotplug poller.
-    ///
-    /// Returns `false` when the rebuild was deferred or enumeration failed,
-    /// in which case the topology baseline is left untouched so a later
-    /// poll retries.
-    pub(super) fn init_wired_devices(&mut self) -> bool {
-        if self.lcd_group_recovery.busy() {
-            return false;
+    fn refresh_wired(&mut self, startup: bool) {
+        if lianli_transport::usb::SHUTTING_DOWN.load(Ordering::Relaxed) {
+            return;
         }
         self.registry.open_workers.reap_finished();
-        if lianli_transport::usb::SHUTTING_DOWN.load(Ordering::Relaxed) {
-            return false;
-        }
-        let already_opened: HashSet<String> = self
-            .registry
-            .hid_backends
-            .keys()
-            .chain(self.registry.usb_backends.keys())
-            .cloned()
-            .collect();
-
-        let mut fan_devices: HashMap<String, Box<dyn FanDevice>> =
-            match Arc::try_unwrap(std::mem::take(&mut self.registry.fan_devices)) {
-                Ok(map) => map,
-                Err(arc) => {
-                    warn!("fan_devices map still shared — deferring wired re-init");
-                    self.registry.fan_devices = arc;
-                    return false;
+        let devices = match enumerate_devices() {
+            Ok(devices) => devices,
+            Err(error) => {
+                warn!("Wired enumeration failed, preserving previous devices: {error}");
+                if startup {
+                    self.init_rgb_controller_from(HashMap::new());
                 }
-            };
-        let mut wired_rgb: HashMap<String, std::sync::Arc<dyn lianli_devices::traits::RgbDevice>> =
-            HashMap::new();
-
-        let usb_devs = match enumerate_devices() {
-            Ok(devs) => devs,
-            Err(err) => {
-                warn!("Failed to enumerate USB devices: {err}");
-                self.registry.fan_devices = Arc::new(fan_devices);
-                self.init_rgb_controller_from(wired_rgb);
-                return false;
+                return;
             }
         };
-
-        if self.migrate_wired_config(&usb_devs) {
-            if let Some(tx) = self.tx.clone() {
-                self.prepare_media_assets(tx);
-            }
-        }
-        let present_ids: HashSet<String> = usb_devs.iter().map(Self::rusb_device_id).collect();
-        self.reconcile_startup_quarantine(&present_ids);
-        self.ipc
-            .state
-            .lock()
-            .state_health
-            .retain_devices(&present_ids);
-        let present_topos: HashSet<String> =
-            usb_devs.iter().map(|det| det.topology_key()).collect();
-        fan_devices.retain(|id, _| present_ids.contains(id));
-        self.registry
-            .sensor_devices
-            .retain(|id, _| present_ids.contains(id));
-        self.registry.fan_device_info.retain(|info| {
-            info.topology_key
-                .as_ref()
-                .is_some_and(|t| present_topos.contains(t))
+        let addresses: HashMap<_, _> = devices
+            .iter()
+            .filter(|d| {
+                lianli_shared::device_id::uses_hid(d.family)
+                    || registry::driver_for_family(d.family).is_some()
+            })
+            .map(|d| (d.device_id(), d.address))
+            .collect();
+        let stale = self.registry.wired.stale(&addresses, |id| {
+            self.registry
+                .fan_devices
+                .get(id)
+                .is_some_and(|fan| fan.transport_lost())
         });
-
-        // Devices reopened below must release the claims their old RGB handles still hold.
-        if let Some(rgb) = &self.controllers.rgb {
-            let mut kept = already_opened.clone();
-            kept.extend(
-                usb_devs
-                    .iter()
-                    .map(Self::rusb_device_id)
-                    .filter(|id| self.startup_image_quarantine.contains(id)),
-            );
-            rgb.lock().retain_wired(&kept);
+        let changed = startup
+            || !stale.is_empty()
+            || addresses.len() != self.registry.last_wired_ids.len()
+            || addresses
+                .keys()
+                .any(|id| !self.registry.last_wired_ids.contains(id));
+        let removed_rgb = self.retire_wired(&stale);
+        let mut migrated = false;
+        if changed {
+            self.registry.v2_hid_entries.clear();
+            let present = devices.iter().map(DetectedDevice::device_id).collect();
+            self.reconcile_startup_quarantine(&present);
+            if !self.registry.wired.incomplete_scan(&present) {
+                self.registry.last_wired_ids = addresses.into_keys().collect();
+                self.ipc.state.lock().state_health.retain_devices(&present);
+                migrated = self.migrate_wired_config(&devices);
+            }
+            if migrated {
+                if let Some(tx) = self.tx.clone() {
+                    self.prepare_media_assets(tx);
+                }
+            }
         }
 
-        const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
-
-        let mut pending = Vec::new();
-        let mut failed_ids: HashSet<String> = HashSet::new();
-
-        for det in &usb_devs {
-            if lianli_transport::usb::SHUTTING_DOWN.load(Ordering::Relaxed) {
-                break;
+        let deadline =
+            startup.then(|| std::time::Instant::now() + super::wired_recovery::OPEN_TIMEOUT);
+        let mut candidates = Vec::new();
+        for det in &devices {
+            if lianli_transport::usb::shutting_down() {
+                return;
             }
-            if det.family == lianli_shared::device_id::DeviceFamily::TlLcd
-                || det.family == lianli_shared::device_id::DeviceFamily::HydroShift2OledCurveLcd
-            {
+            if matches!(
+                det.family,
+                DeviceFamily::TlLcd | DeviceFamily::HydroShift2OledCurveLcd
+            ) {
                 continue;
             }
             let Some(driver) = registry::driver_for_family(det.family) else {
                 continue;
             };
-            let base_id = Self::rusb_device_id(det);
-            if self.startup_image_quarantine.contains(&base_id) {
+            let id = det.device_id();
+            if self.startup_image_quarantine.contains(&id) {
                 self.ipc
                     .state
                     .lock()
                     .state_health
-                    .device_open_failed(&base_id, super::startup_image::RECOVERY_MESSAGE);
+                    .device_open_failed(&id, super::startup_image::RECOVERY_MESSAGE);
+                if !self.registry.wired.registered(&id) {
+                    self.registry.wired.forget(&id);
+                }
                 continue;
             }
-
-            if already_opened.contains(&base_id) {
-                self.ipc.state.lock().state_health.device_opened(&base_id);
-                debug!("Skipping {base_id} — already opened, preserving handle");
+            if self.registry.wired.registered(&id)
+                || self.mode_switch_suppressed(&id)
+                || self.lcd_group_recovery.blocks(&id)
+                || self.registry.telemetry.retiring(&id)
+            {
                 continue;
             }
-
-            let ctx = registry::OpenContext {
-                device: det.device.clone(),
-                family: det.family,
-                vid: det.vid,
-                pid: det.pid,
-                bus: det.bus,
-                address: det.address,
-                serial: det.serial.clone(),
-                hid_usage_page: det.hid_usage_page,
-                hid_backend: self.hid_backend(),
-            };
-            let name = det.name;
-            let vid = det.vid;
-            let pid = det.pid;
-            let topology_key = det.topology_key();
-
-            let (tx, rx) =
-                std::sync::mpsc::sync_channel::<anyhow::Result<registry::OpenedDevice>>(1);
-            let label = format!("{name} ({vid:04x}:{pid:04x})");
-            if let Err(error) = self.registry.open_workers.spawn(base_id.clone(), move || {
-                let _ = tx.send(driver.open(&ctx));
-            }) {
-                warn!("Could not begin opening {label}: {error:#}");
-                self.ipc.state.lock().state_health.device_open_failed(
-                    &base_id,
-                    &format!("Could not begin opening {label}: {error:#}"),
-                );
-                failed_ids.insert(base_id);
-                continue;
-            }
-
-            pending.push((base_id, topology_key, det, rx));
-            debug!("Spawned open thread for {label}");
-        }
-
-        // A shared deadline bounds startup latency; overdue workers retain ownership until joined.
-        let deadline = std::time::Instant::now() + OPEN_TIMEOUT;
-        for (base_id, topology_key, det, rx) in pending {
-            let DetectedDevice { name, vid, pid, .. } = det;
-            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            if remaining.is_zero() {
-                warn!("Skipped {name} ({vid:04x}:{pid:04x}) — global open deadline exceeded");
-                self.ipc.state.lock().state_health.device_open_failed(
-                    &base_id,
-                    "Device opening timed out. Retry will wait for the current worker to finish.",
-                );
-                failed_ids.insert(base_id);
-                continue;
-            }
-            match rx.recv_timeout(remaining) {
-                Ok(Ok(mut opened)) => {
-                    self.ipc.state.lock().state_health.device_opened(&base_id);
-                    let shared_hid = opened.shared_hid.take();
-                    if let Some(backend) = shared_hid {
-                        self.registry.hid_backends.insert(base_id.clone(), backend);
-                    }
-                    let shared_usb = opened.shared_usb.take();
-                    if let Some(transport) = shared_usb {
-                        self.registry
-                            .usb_backends
-                            .insert(base_id.clone(), transport);
-                    }
-                    self.register_opened_device(
-                        base_id,
-                        topology_key,
-                        det,
-                        opened,
-                        &mut fan_devices,
-                        &mut wired_rgb,
-                    );
-                }
-                Ok(Err(e)) => {
-                    warn!("Failed to open {name} ({vid:04x}:{pid:04x}): {e}");
-                    self.ipc.state.lock().state_health.device_open_failed(
-                        &base_id,
-                        &format!("{name} ({vid:04x}:{pid:04x}): {e:#}"),
-                    );
-                    failed_ids.insert(base_id);
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-                    warn!(
-                        "Timeout opening {name} ({vid:04x}:{pid:04x}); retry waits for this worker to finish"
-                    );
-                    self.ipc.state.lock().state_health.device_open_failed(
-                        &base_id,
-                        "Device open timed out. Retry will wait for the current worker to finish.",
-                    );
-                    failed_ids.insert(base_id);
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    warn!("Open thread for {name} ({vid:04x}:{pid:04x}) panicked — skipping");
-                    self.ipc
-                        .state
-                        .lock()
-                        .state_health
-                        .device_open_failed(&base_id, "Device open worker exited without a result");
-                    failed_ids.insert(base_id);
+            if self.registry.wired.due(&id) {
+                let ctx = registry::OpenContext {
+                    device: det.device.clone(),
+                    family: det.family,
+                    vid: det.vid,
+                    pid: det.pid,
+                    bus: det.bus,
+                    address: det.address,
+                    serial: det.serial.clone(),
+                    hid_usage_page: det.hid_usage_page,
+                    hid_backend: self.hid_backend(),
+                };
+                if let Err(error) = self.registry.wired.start(
+                    &mut self.registry.open_workers,
+                    &id,
+                    det.address,
+                    move || driver.open(&ctx),
+                ) {
+                    self.report_open_error(det, &id, &error);
+                    continue;
                 }
             }
+            candidates.push((id, det));
         }
 
-        let arc = Arc::new(fan_devices);
-        self.registry.fan_devices = Arc::clone(&arc);
-        if let Some(rgb) = &self.controllers.rgb {
-            rgb.lock().retain_wired(&present_ids);
-        }
-        self.init_rgb_controller_from(wired_rgb);
-        match self.snapshot_wired() {
-            Ok((ids, topos)) => {
-                self.registry.last_wired_ids = ids;
-                self.registry.last_wired_topos = topos;
+        let mut ready = Vec::new();
+        for (id, det) in candidates {
+            match self.registry.wired.poll(&id, deadline) {
+                Some(Ok(opened)) => ready.push((id, det, opened)),
+                Some(Err(error)) => self.report_open_error(det, &id, &error),
+                None => {}
             }
-            Err(e) => warn!("Post-init enumeration failed, keeping previous baseline: {e}"),
         }
-
-        if failed_ids.is_empty() {
-            if self.registry.init_retry_count > 0 {
-                info!(
-                    "All wired devices opened successfully after {} retry/retries",
-                    self.registry.init_retry_count
-                );
+        let mut added = HashMap::new();
+        let mut wired_rgb = HashMap::new();
+        for (id, det, mut opened) in ready {
+            self.ipc.state.lock().state_health.device_opened(&id);
+            if let Some(backend) = opened.shared_hid.take() {
+                self.registry.hid_backends.insert(id.clone(), backend);
             }
-            self.registry.init_retry_count = 0;
-        } else {
-            warn!(
-                "{} device(s) failed to open — will retry on next hotplug check",
-                failed_ids.len()
+            if let Some(transport) = opened.shared_usb.take() {
+                self.registry.usb_backends.insert(id.clone(), transport);
+            }
+            self.register_opened_device(
+                id,
+                det.topology_key(),
+                det,
+                opened,
+                &mut added,
+                &mut wired_rgb,
             );
         }
-        self.registry.failed_open_ids = failed_ids;
-        true
+        if !added.is_empty() {
+            Arc::make_mut(&mut self.registry.fan_devices).extend(added);
+            self.reconcile_wired_wireless_binding();
+            self.publish_wired_fans();
+        }
+        if migrated && !startup {
+            self.adopt_migrated_config();
+        }
+        if startup || migrated || !wired_rgb.is_empty() {
+            self.init_rgb_controller_from(wired_rgb);
+        } else if removed_rgb {
+            self.apply_rgb_config();
+        }
+    }
+
+    pub(super) fn adopt_migrated_config(&mut self) {
+        let Some(cfg) = self.config.clone() else {
+            return;
+        };
+        self.apply_ene6k77_quantities();
+        if let Some(aio) = &self.controllers.aio {
+            aio.set_config(cfg.clone());
+        }
+        if self
+            .controllers
+            .fan
+            .as_ref()
+            .is_some_and(|fan| !fan.matches_config(&cfg))
+        {
+            self.start_fan_control();
+        }
+    }
+
+    fn report_open_error(&mut self, device: &DetectedDevice, id: &str, error: &anyhow::Error) {
+        let DetectedDevice { name, vid, pid, .. } = device;
+        if let Some(delay) = self.registry.wired.failure_log_delay(id) {
+            warn!(
+                retry_seconds = delay.as_secs(),
+                "Failed to open {name} ({vid:04x}:{pid:04x}): {error:#}"
+            );
+        }
+        self.ipc
+            .state
+            .lock()
+            .state_health
+            .device_open_failed(id, &format!("{name} ({vid:04x}:{pid:04x}): {error:#}"));
+    }
+
+    fn publish_wired_fans(&mut self) {
+        let fans = &self.registry.fan_devices;
+        if let Some(controller) = &mut self.controllers.aio {
+            controller.replace_wired(Arc::clone(fans));
+        }
+        if let Some(controller) = &mut self.controllers.fan {
+            controller.replace_wired(Arc::clone(fans));
+        }
+    }
+
+    fn retire_wired(&mut self, stale: &HashSet<String>) -> bool {
+        if stale.is_empty() {
+            return false;
+        }
+        if stale
+            .iter()
+            .any(|id| self.registry.fan_devices.contains_key(id))
+        {
+            Arc::make_mut(&mut self.registry.fan_devices).retain(|id, _| !stale.contains(id));
+            self.publish_wired_fans();
+        }
+        let retired: Vec<_> = {
+            let mut targets = self.targets.lock();
+            let indices: Vec<_> = targets
+                .iter()
+                .filter_map(|(index, target)| {
+                    stale.contains(&target.device_identity).then_some(*index)
+                })
+                .collect();
+            indices
+                .into_iter()
+                .filter_map(|index| targets.remove(&index))
+                .collect()
+        };
+        drop(retired);
+        for id in stale {
+            self.registry.telemetry.retire(id);
+            self.registry.wired.release(id);
+            self.registry.hid_backends.remove(id);
+            self.registry.usb_backends.remove(id);
+            self.registry.aio_lcd_devices.remove(id);
+            self.registry.sensor_devices.remove(id);
+        }
+        self.registry
+            .fan_device_info
+            .retain(|info| !stale.iter().any(|base| belongs_to(&info.device_id, base)));
+        self.controllers.rgb.as_ref().is_some_and(|rgb| {
+            let kept = self.registry.wired.registered_ids();
+            rgb.lock().retain_wired(&kept)
+        })
     }
 
     /// Dispatch an [`registry::OpenedDevice`] into the fan / RGB / AIO
@@ -592,7 +470,7 @@ impl ServiceManager {
         topology_key: String,
         device: &DetectedDevice,
         mut opened: registry::OpenedDevice,
-        fan_devices: &mut HashMap<String, Box<dyn FanDevice>>,
+        fan_devices: &mut WiredFans,
         wired_rgb: &mut HashMap<String, std::sync::Arc<dyn lianli_devices::traits::RgbDevice>>,
     ) {
         let DetectedDevice {
@@ -679,7 +557,7 @@ impl ServiceManager {
                     h264: None,
                 });
             }
-            fan_devices.insert(base_id.clone(), fan_ctrl);
+            fan_devices.insert(base_id.clone(), Arc::from(fan_ctrl));
         }
 
         // Register RGB devices (one per zone).
@@ -836,13 +714,8 @@ impl ServiceManager {
         };
 
         if let Some(rgb) = &self.controllers.rgb {
-            {
-                let mut controller = rgb.lock();
-                let mut all_wired = controller.drain_wired();
-                all_wired.extend(wired_rgb);
-                controller.replace_wired(all_wired);
-                controller.set_wireless(wireless);
-                controller.refresh_wireless_devices();
+            if !wired_rgb.is_empty() {
+                rgb.lock().add_wired(wired_rgb);
             }
             self.apply_rgb_config();
             return;
@@ -1124,57 +997,9 @@ impl ServiceManager {
     }
 }
 
-fn lost_device_returned(
-    devices: &HashMap<String, Box<dyn FanDevice>>,
-    present_ids: &HashSet<String>,
-) -> bool {
-    devices
-        .iter()
-        .any(|(id, device)| present_ids.contains(id) && device.transport_lost())
-}
-
-#[cfg(test)]
-mod lost_device_tests {
-    use super::*;
-
-    struct Fan(bool);
-
-    impl FanDevice for Fan {
-        fn set_fan_speed(&self, _: u8, _: u8) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn set_fan_speeds(&self, _: &[u8]) -> anyhow::Result<()> {
-            Ok(())
-        }
-        fn read_fan_rpm(&self) -> anyhow::Result<Vec<u16>> {
-            Ok(Vec::new())
-        }
-        fn fan_slot_count(&self) -> u8 {
-            1
-        }
-        fn transport_lost(&self) -> bool {
-            self.0
-        }
-    }
-
-    #[test]
-    fn reinit_waits_until_a_lost_device_is_back_on_the_bus() {
-        let devices: HashMap<String, Box<dyn FanDevice>> =
-            HashMap::from([("receiver".to_string(), Box::new(Fan(true)) as _)]);
-        assert!(!lost_device_returned(&devices, &HashSet::new()));
-        assert!(lost_device_returned(
-            &devices,
-            &HashSet::from(["receiver".to_string()])
-        ));
-    }
-
-    #[test]
-    fn healthy_devices_do_not_force_a_reinit() {
-        let devices: HashMap<String, Box<dyn FanDevice>> =
-            HashMap::from([("receiver".to_string(), Box::new(Fan(false)) as _)]);
-        assert!(!lost_device_returned(
-            &devices,
-            &HashSet::from(["receiver".to_string()])
-        ));
-    }
+fn belongs_to(id: &str, base: &str) -> bool {
+    id == base
+        || id
+            .strip_prefix(base)
+            .is_some_and(|suffix| suffix.starts_with(':'))
 }
